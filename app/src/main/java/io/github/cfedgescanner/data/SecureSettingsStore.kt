@@ -38,6 +38,65 @@ class SecureSettingsStore private constructor(context: Context) {
 
     private val securePrefs: SharedPreferences? = createEncryptedPrefs()
 
+    init {
+        if (BuildConfig.IS_PERSONAL_EDITION) {
+            consumeBootstrapFileIfPresent()
+        }
+    }
+
+    /**
+     * One-time secure import for Personal edition provisioning (files/bootstrap_import.json).
+     * Writes credentials strictly to EncryptedSharedPreferences and deletes the file in finally.
+     */
+    fun consumeBootstrapFileIfPresent(): Boolean {
+        if (!BuildConfig.IS_PERSONAL_EDITION) return false
+        val file = java.io.File(appContext.filesDir, BOOTSTRAP_FILE_NAME)
+        if (!file.isFile) return false
+        return try {
+            val raw = file.readText(Charsets.UTF_8)
+            val parsed = parseImportConfigJson(raw) ?: return false
+            val saved = applyImportConfig(parsed)
+            val obj = io.github.cfedgescanner.core.MiniJson.parseObject(raw)
+            val autoUp = obj?.get("autoUpload") as? Boolean
+            if (autoUp != null) setAutoUploadOnFinish(autoUp)
+            saved
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
+
+    fun savePoolContextCache(poolCount: Int, poolIps: Set<String>, poolCidrs: List<String>) {
+        if (!BuildConfig.IS_PERSONAL_EDITION) return
+        runCatching {
+            val payload = io.github.cfedgescanner.core.MiniJson.encode(
+                mapOf(
+                    "pool_count" to poolCount,
+                    "pool_ips" to poolIps.toList(),
+                    "pool_cidrs" to poolCidrs,
+                    "updated_at" to System.currentTimeMillis()
+                )
+            )
+            java.io.File(appContext.filesDir, POOL_CONTEXT_CACHE_FILE).writeText(payload, Charsets.UTF_8)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun loadPoolContextCache(): Triple<Int, Set<String>, List<String>> {
+        if (!BuildConfig.IS_PERSONAL_EDITION) return Triple(0, emptySet(), emptyList())
+        val file = java.io.File(appContext.filesDir, POOL_CONTEXT_CACHE_FILE)
+        if (!file.isFile) return Triple(0, emptySet(), emptyList())
+        return runCatching {
+            val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
+                ?: return Triple(0, emptySet(), emptyList())
+            val count = (obj["pool_count"] as? Number)?.toInt() ?: 0
+            val ips = (obj["pool_ips"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+            val cidrs = (obj["pool_cidrs"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+            Triple(count, ips, cidrs)
+        }.getOrDefault(Triple(0, emptySet(), emptyList()))
+    }
+
     @Suppress("DEPRECATION")
     private fun createEncryptedPrefs(): SharedPreferences? {
         return try {
@@ -173,10 +232,18 @@ class SecureSettingsStore private constructor(context: Context) {
         prefs.edit().putBoolean(KEY_ONLY_RESIDENTIAL_UPLOAD, enabled).apply()
     }
 
-    fun isAutoUploadOnFinish(): Boolean = prefs.getBoolean(KEY_AUTO_UPLOAD_FINISH, false)
+    fun isAutoUploadOnFinish(): Boolean =
+        prefs.getBoolean(KEY_AUTO_UPLOAD_FINISH, BuildConfig.DEFAULT_AUTO_UPLOAD)
 
     fun setAutoUploadOnFinish(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPLOAD_FINISH, enabled).apply()
+    }
+
+    fun isCfShieldEnabled(): Boolean =
+        prefs.getBoolean(KEY_ENABLE_CF_SHIELD, BuildConfig.DEFAULT_CF_SHIELD)
+
+    fun setCfShieldEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ENABLE_CF_SHIELD, enabled).apply()
     }
 
     fun isIncludeCfOfficial(): Boolean = prefs.getBoolean(KEY_INCLUDE_CF_OFFICIAL, false)
@@ -291,7 +358,8 @@ class SecureSettingsStore private constructor(context: Context) {
         autoUploadOnFinish = isAutoUploadOnFinish(),
         languageTag = getLanguageTag(),
         includeCfOfficial = isIncludeCfOfficial(),
-        maxTlsMs = getMaxTlsMs()
+        maxTlsMs = getMaxTlsMs(),
+        enableCfShield = isCfShieldEnabled()
     )
 
     companion object {
@@ -312,7 +380,10 @@ class SecureSettingsStore private constructor(context: Context) {
         private const val KEY_ONLY_CLEAN_UPLOAD = "only_clean_upload"
         private const val KEY_ONLY_RESIDENTIAL_UPLOAD = "only_residential_upload"
         private const val KEY_AUTO_UPLOAD_FINISH = "auto_upload_on_finish"
+        private const val KEY_ENABLE_CF_SHIELD = "enable_cf_shield"
         private const val KEY_INCLUDE_CF_OFFICIAL = "include_cf_official"
+        private const val BOOTSTRAP_FILE_NAME = "bootstrap_import.json"
+        private const val POOL_CONTEXT_CACHE_FILE = "personal_pool_context.json"
         private const val KEY_LANGUAGE_TAG = "language_tag"
         private const val KEY_WORKER_URL_OVERRIDDEN = "worker_url_overridden"
 

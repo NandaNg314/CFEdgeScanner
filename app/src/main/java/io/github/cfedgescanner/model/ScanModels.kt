@@ -76,7 +76,8 @@ data class ScanConfig(
     val autoUploadOnFinish: Boolean,
     val languageTag: String,
     val includeCfOfficial: Boolean = false,
-    val maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+    val maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
+    val enableCfShield: Boolean = false
 ) {
     companion object {
         const val DEFAULT_MAX_TLS_MS = 1200
@@ -106,7 +107,9 @@ data class HitResult(
     val isSelfExit: Boolean,
     val wsOk: Boolean,
     val uploaded: Boolean = false,
-    val foundAt: Long = System.currentTimeMillis()
+    val foundAt: Long = System.currentTimeMillis(),
+    val cfShieldBlocked: Boolean = false,
+    val isNewDiscovery: Boolean = false
 ) {
     val endpoint: String get() = "$ip:$port"
     val isTrueResidential: Boolean get() = isResidential && !isBroadcast
@@ -123,8 +126,10 @@ data class ScanProgress(
     val scannedCount: Int = 0,
     val totalPlanned: Int = 0,
     val hitCount: Int = 0,
+    val newDiscoveryCount: Int = 0,
     val residentialCount: Int = 0,
     val selfExitBlockedCount: Int = 0,
+    val cfShieldBlockedCount: Int = 0,
     val slowSkippedCount: Int = 0,
     val unknownRiskCount: Int = 0,
     val maxTlsMs: Int = ScanConfig.DEFAULT_MAX_TLS_MS,
@@ -146,7 +151,10 @@ data class QueueStatus(
     val totalReceived: Int = 0,
     val lastConsumedAt: String = "",
     val lastError: String = "",
-    val checkedAt: Long = 0L
+    val checkedAt: Long = 0L,
+    val poolCount: Int = 0,
+    val poolIps: Set<String> = emptySet(),
+    val poolCidrs: List<String> = emptyList()
 )
 
 data class ParsedCustomTargets(

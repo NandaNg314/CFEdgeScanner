@@ -26,7 +26,7 @@
     <string name="profile_gentle">温和低特征（默认）</string>
     <string name="profile_normal">正常档</string>
     <string name="profile_gentle_desc">仅扫 443，限速 20/s，跨 /24 打散，封顶 1500 IP 或命中 20 个即停。</string>
-    <string name="profile_normal_desc">更高并发，多端口轮扫，命中 /24 自动深挖 16 个随机 IP；未充电且电量低于 20% 自动暂停存断点。</string>
+    <string name="profile_normal_desc">更高并发，仅对存活 IP 探测备用端口，命中热点 /24 自动扩扫整段；未充电且电量低于 20% 自动暂停存断点。</string>
 
     <!-- Control Card -->
     <string name="action_start_scan">开始扫描</string>
@@ -56,11 +56,14 @@
     <string name="self_ip_banner_format">本机出口：%1$s（已拦截假出口 %2$d 个）</string>
     <string name="status_slow_skipped_suffix">已跳过高延迟 %1$d 个（&gt;%2$d ms）</string>
     <string name="status_unknown_risk_suffix">风险未知 %1$d 个（R--）</string>
+    <string name="status_new_discovery_suffix">新发现 %1$d 个</string>
+    <string name="status_cf_shield_suffix">CF盾拦截 %1$d 个</string>
 
     <!-- Sync & Export Card -->
     <string name="section_sync">同步与导出</string>
     <string name="queue_unconfigured">未配置 Worker（请前往设置填写 URL 与 Token）</string>
     <string name="queue_status_online">队列排队：%1$d · 最近消费：%2$s</string>
+    <string name="queue_status_online_with_pool">线上池：%1$d · 队列：%2$d · 消费：%3$s</string>
     <string name="queue_status_error">Worker 暂不可达：%1$s</string>
     <string name="queue_never_consumed">暂无</string>
     <string name="switch_only_clean">仅上传洁净 (R≤60)</string>
@@ -91,6 +94,8 @@
     <string name="filter_reason_slow">%1$d 个高延迟</string>
     <string name="filter_reason_non_res">%1$d 个非真家宽</string>
     <string name="filter_reason_cf">%1$d 个 CF 官方</string>
+    <string name="filter_reason_cf_shield">%1$d 个 CF盾拦截</string>
+    <string name="filter_reason_in_pool">%1$d 个已在池中</string>
     <string name="filter_reason_self">%1$d 个假出口</string>
     <string name="filter_reason_port80">%1$d 个 :80</string>
     <string name="filter_reason_none">无</string>
@@ -105,6 +110,9 @@
     <string name="badge_broadcast">广播</string>
     <string name="badge_datacenter">机房</string>
     <string name="badge_cf_official">CF官方</string>
+    <string name="badge_cf_shield_blocked">CF盾拦截</string>
+    <string name="badge_new_discovery">新发现</string>
+    <string name="badge_in_pool">已在池中</string>
     <string name="badge_self_exit">已拦截假出口</string>
     <string name="badge_ipv4">IPv4</string>
     <string name="badge_ipv6">IPv6</string>
@@ -149,6 +157,7 @@
     <string name="label_max_tls_ms">TLS 握手延迟上限 (ms)</string>
     <string name="hint_max_tls_ms">200–5000 ms（默认 1200）。超阈节点在早停计数和默认上传前拦截。</string>
     <string name="switch_ws_probe">启用 RFC 6455 WebSocket 握手校验（默认开启）</string>
+    <string name="switch_cf_shield">启用 CF Turnstile 盾校验（拦截被盾脏出口）</string>
     <string name="switch_include_cf_official">包含 CF 官方优选段（仅本地自用/导出，不上传队列）</string>
 
     <string name="settings_section_ports">正常档多端口选择</string>

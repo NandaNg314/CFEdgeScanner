@@ -68,18 +68,14 @@ class IngestClient {
                 runCatching { connRef.get()?.disconnect() }
             }
             try {
-                val connection = (URL("$baseUrl/status").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = false
-                    connectTimeout = TIMEOUT_MS
-                    readTimeout = TIMEOUT_MS
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "CFEdgeScanner/1.2")
+                // Try /pool-context first for Personal-compatible Workers (read-only live pool sync),
+                // falling back cleanly to /status on generic workers returning 404.
+                val first = executeGetJson(connRef, "$baseUrl/pool-context", token)
+                val (code, body) = if (first.first == 404) {
+                    executeGetJson(connRef, "$baseUrl/status", token)
+                } else {
+                    first
                 }
-                connRef.set(connection)
-                val code = connection.responseCode
-                val body = readBodySafe(connection, code in 200..299)
                 if (code !in 200..299) {
                     return@withContext QueueStatus(
                         configured = true,
@@ -102,6 +98,28 @@ class IngestClient {
             }
         }
 
+    private fun executeGetJson(
+        connRef: AtomicReference<HttpURLConnection?>,
+        urlStr: String,
+        token: String
+    ): Pair<Int, String> {
+        val connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "CFEdgeScanner/1.3")
+        }
+        connRef.set(connection)
+        val code = connection.responseCode
+        val body = readBodySafe(connection, code in 200..299)
+        runCatching { connection.disconnect() }
+        connRef.set(null)
+        return code to body
+    }
+
     suspend fun uploadHits(
         workerUrl: String,
         bearerToken: String,
@@ -109,7 +127,8 @@ class IngestClient {
         onlyClean: Boolean,
         onlyResidential: Boolean,
         regionId: String,
-        maxTlsMs: Int = ProbeParser.DEFAULT_MAX_TLS_MS
+        maxTlsMs: Int = ProbeParser.DEFAULT_MAX_TLS_MS,
+        inPoolIps: Set<String> = emptySet()
     ): UploadReport = withContext(Dispatchers.IO) {
         val baseUrl = workerUrl.trim().trimEnd('/')
         val token = bearerToken.trim()
@@ -127,7 +146,8 @@ class IngestClient {
             hits = hits,
             onlyClean = onlyClean,
             onlyResidential = onlyResidential,
-            maxTlsMs = maxTlsMs
+            maxTlsMs = maxTlsMs,
+            inPoolIps = inPoolIps
         )
         val eligible = filterResult.eligible
         if (eligible.isEmpty()) {
@@ -346,13 +366,25 @@ class IngestClient {
                 obj.longOrNull("last_consumed_at", "lastConsumedAt", "lastAckAt", "last_ack_at")
             )
 
+            val poolCount = obj.intOrNull("pool_count", "poolCount") ?: 0
+            val poolIps = (obj["pool_ips"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                ?.toSet()
+                .orEmpty()
+            val poolCidrs = (obj["pool_cidrs"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
+                .orEmpty()
+
             return QueueStatus(
                 configured = true,
                 reachable = true,
                 pendingCount = pending.coerceAtLeast(0),
                 totalReceived = totalReceived.coerceAtLeast(0),
                 lastConsumedAt = lastConsumedFormatted,
-                checkedAt = System.currentTimeMillis()
+                checkedAt = System.currentTimeMillis(),
+                poolCount = poolCount.coerceAtLeast(0),
+                poolIps = poolIps,
+                poolCidrs = poolCidrs
             )
         }
 

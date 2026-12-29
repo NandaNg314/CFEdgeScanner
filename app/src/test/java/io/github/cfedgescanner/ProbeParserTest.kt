@@ -386,6 +386,86 @@ class ProbeParserTest {
         assertEquals("165.227.26.242:2087:US", "${parsed[4].ip}:${parsed[4].port}:${parsed[4].cc}")
     }
 
+    @Test
+    fun parsesProxyCheckScoringForIpv6AndPreventsFakeZero() {
+        val sampleJson = """
+            {
+              "status": "ok",
+              "2a0e:97c0:3f4:1::20f": {"asn":"AS205548","provider":"ZOUTER LIMITED","organisation":"Zouter Tokyo","isocode":"JP","proxy":"no","type":"Business","risk":0},
+              "2001:db8::99": {"asn":"AS3758","provider":"SingNet","organisation":"SingNet Broadband","isocode":"SG","proxy":"no","type":"ISP","risk":0},
+              "50.114.55.138": {"asn":"AS61112","provider":"AKILE LTD","organisation":"Nearoute","isocode":"SG","proxy":"yes","type":"VPN","risk":40}
+            }
+        """.trimIndent()
+        val parsed = ProbeParser.parseProxyCheckMap(sampleJson)
+        assertNotNull(parsed)
+
+        // Non-residential IPv6 exit with risk=0 gets floored to 18 (prevents fake R00)
+        val v6Dc = ProbeParser.computeProxyCheckScoring(
+            exitIp = "2a0e:97c0:3f4:1::20f",
+            ingressIp = "14.137.230.188",
+            exitInfo = parsed!!["2a0e:97c0:3f4:1::20f"],
+            ingressInfo = null,
+            existingIsResidential = false,
+            existingCountry = "",
+            existingAsn = 0,
+            existingOrg = ""
+        )!!
+        assertEquals(18, v6Dc.fraudScore)
+        assertFalse(v6Dc.isResidential)
+        assertEquals("JP", v6Dc.countryCode)
+        assertEquals(205548, v6Dc.asn)
+
+        // Residential ISP IPv6 exit inferred from type=ISP + SingNet
+        val v6Res = ProbeParser.computeProxyCheckScoring(
+            exitIp = "2001:db8::99",
+            ingressIp = "118.200.1.2",
+            exitInfo = parsed["2001:db8::99"],
+            ingressInfo = null,
+            existingIsResidential = false,
+            existingCountry = "SG",
+            existingAsn = 3758,
+            existingOrg = "SingNet"
+        )!!
+        assertTrue(v6Res.isResidential)
+        assertEquals(0, v6Res.fraudScore)
+
+        // Proxy=yes VPN penalty + ingress penalty
+        val vpnHit = ProbeParser.computeProxyCheckScoring(
+            exitIp = "2a0e:97c0:3f4:1::20f",
+            ingressIp = "50.114.55.138",
+            exitInfo = parsed["2a0e:97c0:3f4:1::20f"],
+            ingressInfo = parsed["50.114.55.138"],
+            existingIsResidential = false,
+            existingCountry = "JP",
+            existingAsn = 205548,
+            existingOrg = "Zouter"
+        )!!
+        assertEquals(28, vpnHit.fraudScore) // 18 floor + 10 ingress proxy penalty
+
+        // Personal seed CIDR parsing
+        val seeds = ProbeParser.parsePersonalSeedCidrs("SG:1.2.3.0/24,4.5.6.0/24;HK:7.8.9.0/24")
+        assertEquals(listOf("1.2.3.0/24", "4.5.6.0/24"), seeds["SG"])
+        assertEquals(listOf("7.8.9.0/24"), seeds["HK"])
+    }
+
+    @Test
+    fun filtersCfShieldAndInPoolIpsWhileAcceptingScoredIpv6() {
+        val cleanV6 = makeHit("45.77.20.1", 443, tlsMs = 200, fraud = 18, res = false, bcast = false, cc = "SG", exitIp = "2a0e:97c0::1")
+        val cfBlocked = makeHit("45.77.20.2", 443, tlsMs = 180, fraud = 10, res = true, bcast = false, cc = "SG", cfShieldBlocked = true)
+        val alreadyPooled = makeHit("45.77.20.3", 443, tlsMs = 150, fraud = 10, res = true, bcast = false, cc = "SG")
+        val res = ProbeParser.filterHitsWithStats(
+            hits = listOf(cleanV6, cfBlocked, alreadyPooled),
+            onlyClean = true,
+            onlyResidential = false,
+            maxTlsMs = 1200,
+            inPoolIps = setOf("45.77.20.3")
+        )
+        assertEquals(listOf("45.77.20.1:443"), res.eligible.map { it.endpoint })
+        assertEquals(1, res.ipv6EligibleCount)
+        assertEquals(1, res.skippedCfShield)
+        assertEquals(1, res.skippedInPool)
+    }
+
     private fun makeHit(
         ip: String,
         port: Int,
@@ -396,7 +476,8 @@ class ProbeParserTest {
         cc: String,
         selfExit: Boolean = false,
         exitIp: String = ip,
-        wsOk: Boolean = false
+        wsOk: Boolean = false,
+        cfShieldBlocked: Boolean = false
     ) = HitResult(
         ip = ip,
         port = port,
@@ -410,6 +491,7 @@ class ProbeParserTest {
         asn = 3758,
         org = "TestISP",
         isSelfExit = selfExit,
-        wsOk = wsOk
+        wsOk = wsOk,
+        cfShieldBlocked = cfShieldBlocked
     )
 }

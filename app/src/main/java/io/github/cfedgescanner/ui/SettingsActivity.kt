@@ -69,6 +69,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.etExpectHeader.setText(settings.getExpectHeader())
         binding.etMaxTlsMs.setText(settings.getMaxTlsMs().toString())
         binding.switchWsProbe.isChecked = settings.isWsProbeEnabled()
+        binding.switchCfShield.isChecked = settings.isCfShieldEnabled()
         binding.switchIncludeCfOfficial.isChecked = settings.isIncludeCfOfficial()
 
         val ports = settings.getNormalPorts().toSet()
@@ -190,6 +191,7 @@ class SettingsActivity : AppCompatActivity() {
         settings.setMaxTlsMs(normalizedMaxTls)
         binding.etMaxTlsMs.setText(normalizedMaxTls.toString())
         settings.setWsProbeEnabled(binding.switchWsProbe.isChecked)
+        settings.setCfShieldEnabled(binding.switchCfShield.isChecked)
         settings.setIncludeCfOfficial(binding.switchIncludeCfOfficial.isChecked)
 
         val selectedPorts = ArrayList<Int>(4).apply {

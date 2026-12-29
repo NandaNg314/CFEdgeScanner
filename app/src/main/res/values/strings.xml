@@ -26,7 +26,7 @@
     <string name="profile_gentle">Gentle (Default)</string>
     <string name="profile_normal">Normal</string>
     <string name="profile_gentle_desc">Port 443 only, 20 req/s paced, cross-/24 shuffled, stops at 1,500 IPs or 20 hits.</string>
-    <string name="profile_normal_desc">Higher concurrency, multi-port round-robin, 16-IP /24 deep-dive. Auto-pauses below 20% battery when unplugged.</string>
+    <string name="profile_normal_desc">Higher concurrency, alive-only multi-port probing, smart /24 hot-subnet sweeping. Auto-pauses below 20% battery when unplugged.</string>
 
     <!-- Control Card -->
     <string name="action_start_scan">Start Scan</string>
@@ -56,11 +56,14 @@
     <string name="self_ip_banner_format">Self IP: %1$s (blocked %2$d self-exit)</string>
     <string name="status_slow_skipped_suffix">skipped %1$d slow (&gt;%2$d ms)</string>
     <string name="status_unknown_risk_suffix">%1$d unknown risk (R--)</string>
+    <string name="status_new_discovery_suffix">%1$d new</string>
+    <string name="status_cf_shield_suffix">%1$d CF-blocked</string>
 
     <!-- Sync & Export Card -->
     <string name="section_sync">Sync &amp; Export</string>
     <string name="queue_unconfigured">Worker not configured (set URL &amp; Token in Settings)</string>
     <string name="queue_status_online">Queue: %1$d pending · Last consumed: %2$s</string>
+    <string name="queue_status_online_with_pool">Live pool: %1$d · Queue: %2$d · Consumed: %3$s</string>
     <string name="queue_status_error">Worker unreachable: %1$s</string>
     <string name="queue_never_consumed">None</string>
     <string name="switch_only_clean">Clean only (R≤60)</string>
@@ -91,6 +94,8 @@
     <string name="filter_reason_slow">%1$d slow</string>
     <string name="filter_reason_non_res">%1$d non-res</string>
     <string name="filter_reason_cf">%1$d CF</string>
+    <string name="filter_reason_cf_shield">%1$d CF-blocked</string>
+    <string name="filter_reason_in_pool">%1$d in-pool</string>
     <string name="filter_reason_self">%1$d self-exit</string>
     <string name="filter_reason_port80">%1$d :80</string>
     <string name="filter_reason_none">none</string>
@@ -105,6 +110,9 @@
     <string name="badge_broadcast">Broadcast</string>
     <string name="badge_datacenter">Datacenter</string>
     <string name="badge_cf_official">CF Official</string>
+    <string name="badge_cf_shield_blocked">CF Blocked</string>
+    <string name="badge_new_discovery">New</string>
+    <string name="badge_in_pool">In Pool</string>
     <string name="badge_self_exit">Self-exit blocked</string>
     <string name="badge_ipv4">IPv4</string>
     <string name="badge_ipv6">IPv6</string>
@@ -149,6 +157,7 @@
     <string name="label_max_tls_ms">Max TLS Latency (ms)</string>
     <string name="hint_max_tls_ms">200–5000 ms (default 1200). Slower nodes are skipped before early-stop and upload.</string>
     <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade (default on)</string>
+    <string name="switch_cf_shield">Verify CF Turnstile shield (blocks mitigated exits)</string>
     <string name="switch_include_cf_official">Include CF official ranges (local/export only, skipped on upload)</string>
 
     <string name="settings_section_ports">Normal Profile Ports</string>

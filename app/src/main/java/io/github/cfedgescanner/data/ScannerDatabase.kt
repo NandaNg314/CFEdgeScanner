@@ -77,14 +77,23 @@ class ScannerDatabase private constructor(context: Context) :
                 is_self_exit INTEGER NOT NULL,
                 ws_ok INTEGER NOT NULL,
                 uploaded INTEGER NOT NULL,
-                found_at INTEGER NOT NULL
+                found_at INTEGER NOT NULL,
+                cf_shield_blocked INTEGER NOT NULL DEFAULT 0,
+                is_new_discovery INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Schema v1 initial version
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE scan_results ADD COLUMN cf_shield_blocked INTEGER NOT NULL DEFAULT 0")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE scan_results ADD COLUMN is_new_discovery INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 
     // region ASN prefix cache (7-day TTL)
@@ -305,6 +314,8 @@ class ScannerDatabase private constructor(context: Context) :
                 put("ws_ok", if (hit.wsOk) 1 else 0)
                 put("uploaded", if (hit.uploaded) 1 else 0)
                 put("found_at", hit.foundAt)
+                put("cf_shield_blocked", if (hit.cfShieldBlocked) 1 else 0)
+                put("is_new_discovery", if (hit.isNewDiscovery) 1 else 0)
             }
             db.insertWithOnConflict("scan_results", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -318,7 +329,8 @@ class ScannerDatabase private constructor(context: Context) :
                 """
                 SELECT ip, port, colo, tls_ms, exit_ip, fraud_score,
                        is_residential, is_broadcast, real_country, asn, org,
-                       is_self_exit, ws_ok, uploaded, found_at
+                       is_self_exit, ws_ok, uploaded, found_at,
+                       cf_shield_blocked, is_new_discovery
                 FROM scan_results
                 """.trimIndent(),
                 null
@@ -340,7 +352,9 @@ class ScannerDatabase private constructor(context: Context) :
                             isSelfExit = c.getInt(11) != 0,
                             wsOk = c.getInt(12) != 0,
                             uploaded = c.getInt(13) != 0,
-                            foundAt = c.getLong(14)
+                            foundAt = c.getLong(14),
+                            cfShieldBlocked = c.getInt(15) != 0,
+                            isNewDiscovery = c.getInt(16) != 0
                         )
                     )
                 }
@@ -379,7 +393,7 @@ class ScannerDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "cf_edge_scanner.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val CHECKPOINT_ROW_ID = 1
 
         const val ASN_CACHE_TTL_MS = 7L * 24L * 3600L * 1000L

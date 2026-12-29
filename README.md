@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.2.0)
+## Download (v1.3.0)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.2.0.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.0.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -59,11 +59,17 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.2.0**:
+- **What's New in v1.3.0**:
+  - **Smart `/24` Hot-Subnet Discovery & Alive-Only Multi-Port Probing**: Eliminates ~15,000 wasted dead-IP alternate-port timeouts by probing `:8443` / `:2053` / `:2083` **only** on alive `:443` hosts. Replaces the broken hard cap with a dedicated `/24` deep-dive budget: `GENTLE` probes `+12` randomized neighbors on first hit; `NORMAL` probes `+48` on first hit and sweeps the remaining full `/24` on a 2nd distinct hit IP. Targets boutique high-density transit/VPS ASNs and marks truly net-new nodes with a `New` badge.
+  - **IPv6 Exit Purity Scoring (`proxycheck.io/v2`)**: Automatically runs a cached, rate-limit-aware HTTPS purity lookup when `my.ippure.com/v1/info` omits `fraudScore` (such as IPv6 exits) or times out, applying a non-residential IPv6 floor (`R18` / `R08` ISP) so IPv6 exits get real risk scores without fake `R00`.
+  - **Hard Per-Probe Deadlines (`withTimeoutOrNull`)**: Enforces strict total-duration caps on TCP, TLS, WebSocket, IPPure, CF Turnstile shield, and ProxyCheck probes so half-open slow streams can never stall coroutines until scan end.
+  - **CF Turnstile Shield Check & Live Pool Sync (`GET /pool-context`)**: Optional `challenges.cloudflare.com/turnstile/v0/api.js` probe blocks mitigated dirty exits (`CF Blocked`). Compatible Workers exposing read-only `GET /pool-context` let clients display `In Pool` badges, skip already-pooled duplicates on upload, and seed active `/24` subnets.
+  - **Expanded Public Feeds**: Adds `ipdb.api.030101.xyz` and `vfarid/cf-clean-ips` alongside existing jsDelivr/GitHub sources (12h cache, strict 1 MB / 5s bounds).
+- **v1.2.0 Highlights**:
   - **Latency Gating (`maxTlsMs`)**: App enforces configurable max TLS handshake latency (default `1200 ms`, `200–5000 ms` in Settings/JSON import) before early-stop, secondary probes, and default uploads.
-  - **IPv4 vs. IPv6 Exit Integrity**: Fixes missing `fraudScore` fields on IPv6 exits from `my.ippure.com/v1/info` (never mapped to fake `R0`/`R00`; explicitly shown as `R--` and excluded from default clean uploads). Ranks pure IPv4 direct-exit nodes ahead of IPv6/dual-stack and unknown-exit nodes, with explicit `IPv4` / `IPv6` / `Broadcast` badges.
+  - **IPv4 vs. IPv6 Exit Integrity**: Fixes missing `fraudScore` fields on IPv6 exits from `my.ippure.com/v1/info` (never mapped to fake `R0`/`R00`; explicitly shown as `R--` and excluded from default clean uploads when unscored). Ranks pure IPv4 direct-exit nodes ahead of IPv6/dual-stack and unknown-exit nodes, with explicit `IPv4` / `IPv6` / `Broadcast` badges.
   - **Smart RFC 6455 WS `101` Check (Default ON)**: Enabled by default in Settings with bounded timeouts, verifying `101 Switching Protocols` + `Sec-WebSocket-Accept` cleanly and rendering `WS` badges without false-dropping non-WS trace endpoints.
-  - **IPPure Retry & Upload Transparency**: Adds 1 bounded retry (`retryOnceOnNull`) on transient errors, exact per-reason upload filter skip counts (`R--`, `R>60`, `slow`, `non-res`, `CF`, `self-exit`, `:80`), localized unconfigured-Worker feedback, and contextual empty-state hints.
+  - **IPPure Retry & Upload Transparency**: Adds 1 bounded retry (`retryOnceOnNull`) on transient errors, exact per-reason upload filter skip counts (`CF-blocked`, `in-pool`, `R--`, `R>60`, `slow`, `non-res`, `CF`, `self-exit`, `:80`), localized unconfigured-Worker feedback, and contextual empty-state hints.
   - **UI & Visual Polish**: Clipped circular icon ripples, adaptive multi-line badge wrapping, untruncated 2-line IPv6 exit metadata, and monochrome Apple HIG segmented controls.
 - **Hybrid High-Hit Candidate Engine (v1.1.0+)**: Combines curated active public ProxyIP feeds (cached 12h via HTTPS jsDelivr CDN), active `/24` neighbor expansion, high-density IDC/VPS ASNs, and small-ratio residential ISP exploration — interleaved so real hits surface within seconds while staying lightweight.
 - **Optional CF Official Ranges (Local/Export Only)**: Disabled by default to keep third-party ProxyIP queues clean. When toggled on in Settings, Cloudflare official Anycast ranges are scanned for local display and export, and **unconditionally excluded from Worker `/ingest` uploads**.

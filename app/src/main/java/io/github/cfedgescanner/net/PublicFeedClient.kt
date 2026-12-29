@@ -69,6 +69,15 @@ class PublicFeedClient(context: Context) {
         result
     }
 
+    /**
+     * Returns all cached public-feed IPv4 strings regardless of TTL so discovered hits can be
+     * accurately classified as brand-new discoveries vs. already-known feed nodes.
+     */
+    fun getCachedFeedIpsSet(): Set<String> {
+        val entries = loadCache(System.currentTimeMillis(), ignoreTtl = true).orEmpty()
+        return entries.mapTo(HashSet(entries.size * 2)) { it.ip }
+    }
+
     private fun fetchAllSources(countryCodes: Set<String>): List<FeedCandidate> {
         val sources = ArrayList<FeedSource>()
         // Per-country compact lists from wanwushequ/ProxyIP
@@ -208,6 +217,18 @@ class PublicFeedClient(context: Context) {
         )
 
         private val GLOBAL_SOURCES = listOf(
+            FeedSource(
+                urls = listOf(
+                    "https://ipdb.api.030101.xyz/?type=bestproxy&country=true"
+                )
+            ),
+            FeedSource(
+                urls = listOf(
+                    "https://cdn.jsdelivr.net/gh/vfarid/cf-clean-ips@main/list.txt",
+                    "https://raw.githubusercontent.com/vfarid/cf-clean-ips/main/list.txt"
+                ),
+                defaultCc = "ANY"
+            ),
             FeedSource(
                 urls = listOf(
                     "https://cdn.jsdelivr.net/gh/CB-X2-Jun/cf-proxyip-lists@main/proxyip.txt",

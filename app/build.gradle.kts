@@ -45,8 +45,8 @@ android {
         applicationId = "io.github.cfedgescanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -80,6 +80,9 @@ android {
             buildConfigField("int", "DEFAULT_EXPECT_STATUS", "200")
             buildConfigField("String", "DEFAULT_EXPECT_HEADER", "\"\"")
             buildConfigField("String", "DEFAULT_WORKER_URL", "\"\"")
+            buildConfigField("boolean", "DEFAULT_AUTO_UPLOAD", "false")
+            buildConfigField("boolean", "DEFAULT_CF_SHIELD", "false")
+            buildConfigField("String", "PERSONAL_SEED_CIDRS", "\"\"")
             buildConfigField("boolean", "IS_PERSONAL_EDITION", "false")
         }
 
@@ -95,6 +98,11 @@ android {
                 ?.toIntOrNull() ?: 200
             val expectHeader = personalProps.getProperty("personal.expectHeader")?.trim().orEmpty()
             val workerUrl = personalProps.getProperty("personal.workerUrl")?.trim().orEmpty()
+            val autoUploadDefault = personalProps.getProperty("personal.autoUploadDefault")?.trim()
+                ?.equals("false", ignoreCase = true)?.not() ?: true
+            val enableCfShieldDefault = personalProps.getProperty("personal.enableCfShield")?.trim()
+                ?.equals("false", ignoreCase = true)?.not() ?: true
+            val seedCidrs = personalProps.getProperty("personal.seedCidrs")?.trim().orEmpty()
 
             buildConfigField("String", "DEFAULT_PROBE_MODE", "\"CUSTOM_HTTP\"")
             buildConfigField("String", "DEFAULT_SNI_HOST", escapeBuildConfigString(sniHost))
@@ -102,6 +110,9 @@ android {
             buildConfigField("int", "DEFAULT_EXPECT_STATUS", "$expectStatus")
             buildConfigField("String", "DEFAULT_EXPECT_HEADER", escapeBuildConfigString(expectHeader))
             buildConfigField("String", "DEFAULT_WORKER_URL", escapeBuildConfigString(workerUrl))
+            buildConfigField("boolean", "DEFAULT_AUTO_UPLOAD", "$autoUploadDefault")
+            buildConfigField("boolean", "DEFAULT_CF_SHIELD", "$enableCfShieldDefault")
+            buildConfigField("String", "PERSONAL_SEED_CIDRS", escapeBuildConfigString(seedCidrs))
             buildConfigField("boolean", "IS_PERSONAL_EDITION", "true")
         }
     }

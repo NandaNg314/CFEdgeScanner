@@ -822,6 +822,70 @@ async function handleStatus(env) {
   });
 }
 
+/**
+ * Handle GET /pool-context: read-only view of the live pool KV key (defaults to "ADD.txt")
+ * alongside queue status so companion clients can label already-pooled nodes and expand active /24s.
+ * @param {Record<string, unknown>} env
+ * @returns {Promise<Response>}
+ */
+async function handlePoolContext(env) {
+  const poolKey = typeof env.POOL_KEY === "string" && env.POOL_KEY.trim() ? env.POOL_KEY.trim() : "ADD.txt";
+  const [rawQueueText, rawMetaText, rawAddText] = await Promise.all([
+    env.EDGE_KV.get(QUEUE_KEY),
+    env.EDGE_KV.get(META_KEY),
+    env.EDGE_KV.get(poolKey),
+  ]);
+
+  const { items } = parseExistingQueue(rawQueueText);
+  const meta = parseExistingMeta(rawMetaText);
+  const poolIps = [];
+  const poolIpSet = new Set();
+  const poolCidrs = [];
+  const poolCidrSet = new Set();
+  let poolCount = 0;
+
+  if (typeof rawAddText === "string" && rawAddText.length > 0) {
+    const lines = rawAddText.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i].trim();
+      if (!raw || raw.startsWith("#")) continue;
+      const mainPart = raw.split("#", 1)[0].trim();
+      if (!mainPart) continue;
+      const ipPart = mainPart.split(":", 1)[0].trim();
+      const ipInt = parseStrictIpv4ToInt(ipPart);
+      if (ipInt === null || isIpInRanges(ipInt, NON_PUBLIC_RANGES)) continue;
+      poolCount += 1;
+      if (!isIpInRanges(ipInt, CF_OFFICIAL_RANGES) && !PUBLIC_DNS_IPS.has(ipPart)) {
+        if (!poolIpSet.has(ipPart) && poolIps.length < 500) {
+          poolIpSet.add(ipPart);
+          poolIps.push(ipPart);
+        }
+        const octets = ipPart.split(".");
+        const cidr24 = `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
+        if (!poolCidrSet.has(cidr24) && poolCidrs.length < 300) {
+          poolCidrSet.add(cidr24);
+          poolCidrs.push(cidr24);
+        }
+      }
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    queue_count: items.length,
+    last_uploaded_at: meta.last_uploaded_at,
+    last_consumed_at: meta.last_consumed_at,
+    last_consumed_count: meta.last_consumed_count,
+    total_ingested: meta.total_ingested,
+    queue_rev: meta.queue_rev,
+    max_queue: MAX_QUEUE_SIZE,
+    max_batch: MAX_BATCH_SIZE,
+    pool_count: poolCount,
+    pool_ips: poolIps,
+    pool_cidrs: poolCidrs,
+  });
+}
+
 export default {
   /**
    * Cloudflare Worker Fetch entrypoint.
@@ -835,8 +899,9 @@ export default {
       const url = new URL(request.url);
       const isIngest = url.pathname === "/ingest" && request.method === "POST";
       const isStatus = url.pathname === "/status" && request.method === "GET";
+      const isPoolContext = url.pathname === "/pool-context" && request.method === "GET";
 
-      if (!isIngest && !isStatus) {
+      if (!isIngest && !isStatus && !isPoolContext) {
         return textResponse("Not Found", 404);
       }
 
@@ -851,6 +916,9 @@ export default {
 
       if (isIngest) {
         return await handleIngest(request, env);
+      }
+      if (isPoolContext) {
+        return await handlePoolContext(env);
       }
       return await handleStatus(env);
     } catch (err) {

@@ -45,6 +45,24 @@ data class IppureInfo(
     val isSelfExit: Boolean
 )
 
+data class ProxyCheckInfo(
+    val ip: String,
+    val risk: Int?,
+    val proxy: String?,
+    val type: String?,
+    val asn: Int,
+    val org: String,
+    val countryCode: String
+)
+
+data class ProxyCheckScoredResult(
+    val fraudScore: Int,
+    val isResidential: Boolean,
+    val countryCode: String,
+    val asn: Int,
+    val org: String
+)
+
 /**
  * Structured outcome of upload/export filtering with exact per-reason drop counts.
  * 上传/导出筛选结果及各拦截原因精确计数。
@@ -54,11 +72,13 @@ data class UploadFilterResult(
     val totalInput: Int,
     val skippedPort80: Int = 0,
     val skippedSelfExit: Int = 0,
+    val skippedCfShield: Int = 0,
     val skippedCfOfficial: Int = 0,
     val skippedSlow: Int = 0,
     val skippedUnknownRisk: Int = 0,
     val skippedHighRisk: Int = 0,
     val skippedNonResidential: Int = 0,
+    val skippedInPool: Int = 0,
     val ipv6EligibleCount: Int = 0
 ) {
     val totalSkipped: Int get() = totalInput - eligible.size
@@ -80,6 +100,141 @@ object ProbeParser {
     private val ISO_COUNTRY_REGEX = Regex("^[A-Za-z]{2}$")
     private val RESERVED_COUNTRY_CODES = setOf("XX", "ZZ", "T1", "A1", "A2", "O1")
     private val IPV6_CHARS_REGEX = Regex("^[0-9a-fA-F:.]+$")
+    private val KNOWN_RES_ISPS = listOf(
+        "optage", "sony", "ntt", "kddi", "softbank", "hkt", "hkbn",
+        "pccw", "cht", "hinet", "kt ", "korea telecom", "skb", "sk broadband",
+        "singnet", "singtel", "starhub", "viewqwest", "m1 ", "comcast", "at&t", "verizon"
+    )
+
+    fun isKnownResidentialOrg(org: String): Boolean {
+        val low = org.trim().lowercase()
+        if (low.isEmpty()) return false
+        return KNOWN_RES_ISPS.any { low.contains(it) }
+    }
+
+    /**
+     * Parses proxycheck.io/v2 JSON response map into per-IP info entries.
+     * Returns null when status is denied/error so caller can apply cooldown.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun parseProxyCheckMap(jsonText: String): Map<String, ProxyCheckInfo>? {
+        val trimmed = jsonText.trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val root = MiniJson.parseObject(trimmed.substring(start, end + 1)) ?: return null
+        val status = root.stringOrNull("status")?.lowercase().orEmpty()
+        if (status == "denied" || status == "error") return null
+
+        val out = LinkedHashMap<String, ProxyCheckInfo>()
+        for ((key, value) in root) {
+            if (key == "status" || key == "message" || key == "query time") continue
+            val obj = value as? Map<String, Any?> ?: continue
+            val rawAsn = obj.stringOrNull("asn").orEmpty().trim()
+            val asn = if (rawAsn.startsWith("AS", ignoreCase = true)) {
+                rawAsn.substring(2).trim().toIntOrNull() ?: 0
+            } else {
+                rawAsn.toIntOrNull() ?: 0
+            }
+            val risk = obj.intOrNull("risk")?.takeIf { it in 0..100 }
+            val proxy = obj.stringOrNull("proxy")?.trim()?.lowercase()
+            val type = obj.stringOrNull("type")?.trim()
+            val org = obj.stringOrNull("organisation", "provider")?.trim().orEmpty()
+            val cc = obj.stringOrNull("isocode", "countryCode")?.trim()?.uppercase().orEmpty()
+            out[key.trim()] = ProxyCheckInfo(
+                ip = key.trim(),
+                risk = risk,
+                proxy = proxy,
+                type = type,
+                asn = asn,
+                org = org,
+                countryCode = cc
+            )
+        }
+        return out
+    }
+
+    /**
+     * Computes composite purity risk score for IPv6 exits (or IPPure-timeout hits)
+     * matching server-side multi-source purity logic so IPv6 never gets fake R00.
+     */
+    fun computeProxyCheckScoring(
+        exitIp: String,
+        ingressIp: String,
+        exitInfo: ProxyCheckInfo?,
+        ingressInfo: ProxyCheckInfo?,
+        existingIsResidential: Boolean,
+        existingCountry: String,
+        existingAsn: Int,
+        existingOrg: String
+    ): ProxyCheckScoredResult? {
+        val targetInfo = exitInfo ?: ingressInfo ?: return null
+        val targetIp = exitIp.ifBlank { ingressIp }
+        val exitIsV6 = isIpv6Address(targetIp)
+        val mergedOrg = existingOrg.ifBlank { targetInfo.org }.ifBlank { ingressInfo?.org.orEmpty() }
+        val mergedCc = existingCountry.ifBlank { targetInfo.countryCode }.ifBlank { ingressInfo?.countryCode.orEmpty() }
+        val mergedAsn = if (existingAsn > 0) existingAsn else if (targetInfo.asn > 0) targetInfo.asn else (ingressInfo?.asn ?: 0)
+        val pcType = targetInfo.type.orEmpty().trim()
+        val pcTypeLow = pcType.lowercase()
+        val isHosting = pcTypeLow.contains("hosting")
+        val isProxyYes = targetInfo.proxy == "yes"
+
+        val inferredRes = existingIsResidential ||
+            (pcType.equals("ISP", ignoreCase = true) && !isProxyYes && isKnownResidentialOrg(mergedOrg))
+
+        var base = when {
+            targetInfo.risk != null -> {
+                if (exitIsV6 && !inferredRes) {
+                    val floor = if (!isHosting && isKnownResidentialOrg(mergedOrg)) 8 else 18
+                    maxOf(targetInfo.risk, floor)
+                } else {
+                    targetInfo.risk
+                }
+            }
+            isProxyYes -> 75
+            isHosting -> 42
+            else -> if (exitIsV6 && !inferredRes) 28 else 26
+        }
+
+        if (isProxyYes) {
+            base += if (pcTypeLow.contains("compromised")) 20 else 12
+        }
+        if (ingressInfo != null && exitIp.isNotBlank() && !exitIp.equals(ingressIp, ignoreCase = true) && ingressInfo.proxy == "yes") {
+            base += 10
+        }
+        if (inferredRes && targetInfo.risk != null && targetInfo.risk <= 25) {
+            base = maxOf(0, base - 5)
+        }
+
+        return ProxyCheckScoredResult(
+            fraudScore = base.coerceIn(0, 100),
+            isResidential = inferredRes,
+            countryCode = mergedCc,
+            asn = mergedAsn,
+            org = mergedOrg
+        )
+    }
+
+    /**
+     * Parses region-grouped seed CIDRs string: "SG:1.2.3.0/24,4.5.6.0/24;HK:7.8.9.0/24".
+     */
+    fun parsePersonalSeedCidrs(raw: String): Map<String, List<String>> {
+        if (raw.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, List<String>>()
+        for (group in raw.split(';')) {
+            val colon = group.indexOf(':')
+            if (colon <= 0) continue
+            val region = group.substring(0, colon).trim().uppercase()
+            val cidrs = group.substring(colon + 1).split(',')
+                .map { it.trim() }
+                .filter { it.contains('/') }
+                .distinct()
+            if (region.isNotEmpty() && cidrs.isNotEmpty()) {
+                result[region] = cidrs
+            }
+        }
+        return result
+    }
 
     /**
      * Returns true if [ip] looks like an IPv6 address literal (no DNS lookup).
@@ -429,7 +584,13 @@ object ProbeParser {
     ): List<HitResult> {
         return hits.sortedWith(
             compareBy<HitResult>(
-                { if (it.isSelfExit) 1 else 0 },
+                {
+                    when {
+                        it.isSelfExit -> 2
+                        it.cfShieldBlocked -> 1
+                        else -> 0
+                    }
+                },
                 { if (it.isSlow(maxTlsMs)) 1 else 0 },
                 {
                     when {
@@ -460,28 +621,33 @@ object ProbeParser {
         hits: List<HitResult>,
         onlyClean: Boolean,
         onlyResidential: Boolean,
-        maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+        maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
+        inPoolIps: Set<String> = emptySet()
     ): UploadFilterResult {
         val sorted = sortHits(hits, maxTlsMs)
         val eligible = ArrayList<HitResult>(sorted.size)
         var skippedPort80 = 0
         var skippedSelfExit = 0
+        var skippedCfShield = 0
         var skippedCfOfficial = 0
         var skippedSlow = 0
         var skippedUnknownRisk = 0
         var skippedHighRisk = 0
         var skippedNonResidential = 0
+        var skippedInPool = 0
         var ipv6Eligible = 0
 
         for (hit in sorted) {
             when {
                 hit.port == 80 -> skippedPort80++
                 hit.isSelfExit -> skippedSelfExit++
+                hit.cfShieldBlocked -> skippedCfShield++
                 hit.isCfOfficial -> skippedCfOfficial++
                 hit.isSlow(maxTlsMs) -> skippedSlow++
                 onlyClean && hit.fraudScore !in 0..100 -> skippedUnknownRisk++
                 onlyClean && hit.fraudScore > 60 -> skippedHighRisk++
                 onlyResidential && !hit.isTrueResidential -> skippedNonResidential++
+                inPoolIps.isNotEmpty() && hit.ip in inPoolIps -> skippedInPool++
                 else -> {
                     eligible.add(hit)
                     if (hit.isIpv6Exit) ipv6Eligible++
@@ -494,11 +660,13 @@ object ProbeParser {
             totalInput = hits.size,
             skippedPort80 = skippedPort80,
             skippedSelfExit = skippedSelfExit,
+            skippedCfShield = skippedCfShield,
             skippedCfOfficial = skippedCfOfficial,
             skippedSlow = skippedSlow,
             skippedUnknownRisk = skippedUnknownRisk,
             skippedHighRisk = skippedHighRisk,
             skippedNonResidential = skippedNonResidential,
+            skippedInPool = skippedInPool,
             ipv6EligibleCount = ipv6Eligible
         )
     }
@@ -542,6 +710,7 @@ object ProbeParser {
         val cc = hit.realCountry.trim().uppercase().ifEmpty { hit.colo.ifEmpty { "XX" } }
         val kind = when {
             hit.isSelfExit -> "SELF"
+            hit.cfShieldBlocked -> "CFBLOCK"
             hit.isCfOfficial -> "CF"
             hit.isTrueResidential -> "RES"
             hit.isResidential -> "BCAST"

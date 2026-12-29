@@ -345,6 +345,16 @@ class MainActivity : AppCompatActivity() {
 
         val statusText = buildString {
             append(progress.statusDetail.ifBlank { getString(R.string.status_idle) })
+            if (progress.newDiscoveryCount > 0) {
+                append(" · ").append(
+                    getString(R.string.status_new_discovery_suffix, progress.newDiscoveryCount)
+                )
+            }
+            if (progress.cfShieldBlockedCount > 0) {
+                append(" · ").append(
+                    getString(R.string.status_cf_shield_suffix, progress.cfShieldBlockedCount)
+                )
+            }
             if (progress.slowSkippedCount > 0) {
                 append(" · ").append(
                     getString(R.string.status_slow_skipped_suffix, progress.slowSkippedCount, progress.maxTlsMs)
@@ -386,10 +396,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderHits(hits: List<HitResult>) {
         adapter.maxTlsMs = settings.getMaxTlsMs()
+        adapter.inPoolIps = currentInPoolIps()
         binding.tvResultsHeader.text = getString(R.string.section_results, hits.size)
         updateEmptyStateMessage(hits, ScanForegroundService.progressFlow.value)
         updateFilterSummary(hits)
         adapter.submitList(hits)
+    }
+
+    private fun currentInPoolIps(): Set<String> {
+        if (!BuildConfig.IS_PERSONAL_EDITION) return emptySet()
+        val live = ScanForegroundService.queueStatusFlow.value.poolIps
+        return if (live.isNotEmpty()) live else settings.loadPoolContextCache().second
     }
 
     private fun updateEmptyStateMessage(hits: List<HitResult>, progress: ScanProgress) {
@@ -416,7 +433,8 @@ class MainActivity : AppCompatActivity() {
             hits = hits,
             onlyClean = settings.isOnlyCleanUpload(),
             onlyResidential = settings.isOnlyResidentialUpload(),
-            maxTlsMs = settings.getMaxTlsMs()
+            maxTlsMs = settings.getMaxTlsMs(),
+            inPoolIps = currentInPoolIps()
         )
         binding.tvFilterSummary.visibility = View.VISIBLE
         binding.tvFilterSummary.text = when {
@@ -437,7 +455,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatSkipReasons(stats: UploadFilterResult): String {
-        val reasons = ArrayList<String>(7)
+        val reasons = ArrayList<String>(9)
+        if (stats.skippedCfShield > 0) reasons.add(getString(R.string.filter_reason_cf_shield, stats.skippedCfShield))
+        if (stats.skippedInPool > 0) reasons.add(getString(R.string.filter_reason_in_pool, stats.skippedInPool))
         if (stats.skippedUnknownRisk > 0) reasons.add(getString(R.string.filter_reason_unknown_risk, stats.skippedUnknownRisk))
         if (stats.skippedHighRisk > 0) reasons.add(getString(R.string.filter_reason_high_risk, stats.skippedHighRisk))
         if (stats.skippedSlow > 0) reasons.add(getString(R.string.filter_reason_slow, stats.skippedSlow))
@@ -449,14 +469,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderQueueStatus(status: QueueStatus) {
+        if (::adapter.isInitialized) {
+            adapter.inPoolIps = currentInPoolIps()
+        }
         binding.tvQueueStatus.text = when {
             !status.configured -> getString(R.string.queue_unconfigured)
+            status.reachable && status.poolCount > 0 -> {
+                val last = status.lastConsumedAt.ifBlank { getString(R.string.queue_never_consumed) }
+                getString(R.string.queue_status_online_with_pool, status.poolCount, status.pendingCount, last)
+            }
             status.reachable -> {
                 val last = status.lastConsumedAt.ifBlank { getString(R.string.queue_never_consumed) }
                 getString(R.string.queue_status_online, status.pendingCount, last)
             }
             else -> getString(R.string.queue_status_error, status.lastError.ifBlank { "Error" })
         }
+        updateFilterSummary(ScanForegroundService.hitsFlow.value)
     }
 
     private fun requestPermissionsAndStart(resume: Boolean) {
@@ -553,7 +581,8 @@ class MainActivity : AppCompatActivity() {
             hits = ScanForegroundService.hitsFlow.value,
             onlyClean = settings.isOnlyCleanUpload(),
             onlyResidential = settings.isOnlyResidentialUpload(),
-            maxTlsMs = maxTlsMs
+            maxTlsMs = maxTlsMs,
+            inPoolIps = currentInPoolIps()
         )
         val eligible = filterResult.eligible
         if (eligible.isEmpty()) {

@@ -36,7 +36,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_SG,
             code = "SG",
-            idcAsns = listOf(215859, 7473, 149440, 212336, 132203, 45102, 31898, 20473, 14061),
+            idcAsns = listOf(61112, 149440, 38136, 59253, 212336, 215859, 209554, 138997, 7473),
             residentialAsns = listOf(3758, 4657, 55430, 4773, 17547, 9506, 18106),
             countryCodes = setOf("SG"),
             seedCidrs = listOf("8.219.185.0/24", "45.77.33.0/24", "43.134.62.0/24", "5.223.93.0/24")
@@ -44,7 +44,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_HK,
             code = "HK",
-            idcAsns = listOf(149440, 139659, 979, 212336, 55933, 209554, 61112, 42960),
+            idcAsns = listOf(61112, 149440, 209554, 55933, 979, 212336, 38136, 401443),
             residentialAsns = listOf(4760, 9269, 9304, 4515),
             countryCodes = setOf("HK"),
             seedCidrs = listOf("42.200.230.0/24", "42.200.173.0/24", "219.76.13.0/24", "119.236.162.0/24")
@@ -52,7 +52,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_JP,
             code = "JP",
-            idcAsns = listOf(212336, 51847, 9370, 3258, 205548, 142433, 61112),
+            idcAsns = listOf(205548, 61112, 212336, 3258, 9370, 51847, 38136),
             residentialAsns = listOf(2527, 17511, 4713, 17676, 2516),
             countryCodes = setOf("JP"),
             seedCidrs = listOf("45.192.203.0/24", "61.124.15.0/24")
@@ -60,7 +60,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_US,
             code = "US",
-            idcAsns = listOf(906, 1054, 25820, 979, 149440, 20473),
+            idcAsns = listOf(906, 1054, 25820, 149440, 401443, 979, 205548),
             residentialAsns = listOf(7018, 7922, 22773, 20115, 701),
             countryCodes = setOf("US"),
             seedCidrs = listOf("23.236.77.0/24", "143.203.80.0/24", "186.241.105.0/24")
@@ -68,7 +68,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_KR,
             code = "KR",
-            idcAsns = listOf(132203, 20473, 31898),
+            idcAsns = listOf(979, 3258, 61112, 149440),
             residentialAsns = listOf(4766, 9318, 3786),
             countryCodes = setOf("KR"),
             seedCidrs = listOf("136.0.246.0/24")
@@ -76,7 +76,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_TW,
             code = "TW",
-            idcAsns = listOf(212336, 38136, 142433, 54801, 131642),
+            idcAsns = listOf(61112, 38136, 212336, 142433, 54801),
             residentialAsns = listOf(3462, 9924, 4780),
             countryCodes = setOf("TW"),
             seedCidrs = listOf("165.154.194.0/24")
@@ -84,7 +84,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_EU,
             code = "EU",
-            idcAsns = listOf(24940, 16276, 149440, 20473, 14061, 51167),
+            idcAsns = listOf(205548, 149440, 61112, 51167, 24940, 16276),
             residentialAsns = listOf(3320, 1136, 5089, 12322),
             countryCodes = setOf(
                 "DE", "NL", "GB", "FR", "CH", "AT", "SE", "FI", "NO", "DK",

@@ -3,6 +3,8 @@ package io.github.cfedgescanner.net
 import io.github.cfedgescanner.core.IpFilter
 import io.github.cfedgescanner.core.IppureInfo
 import io.github.cfedgescanner.core.ProbeParser
+import io.github.cfedgescanner.core.ProxyCheckInfo
+import io.github.cfedgescanner.core.ProxyCheckScoredResult
 import io.github.cfedgescanner.model.ProbeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -11,14 +13,18 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
@@ -43,6 +49,10 @@ class EdgeProbeEngine {
     private val secureRandom = SecureRandom()
     private val defaultSslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
     private val defaultHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+    private val proxyCheckCache = ConcurrentHashMap<String, ProxyCheckInfo>()
+
+    @Volatile
+    private var proxyCheckCooldownUntilMs: Long = 0L
 
     /**
      * Resolves local device public IPv4 to detect and block self-exit false positives.
@@ -104,23 +114,24 @@ class EdgeProbeEngine {
         timeoutMs: Int = TCP_TIMEOUT_MS
     ): Int? = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
-        val socket = Socket()
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { socket.close() }
-        }
-        val startNanos = System.nanoTime()
-        try {
-            socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress(ip, port), timeoutMs)
-            val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).toInt().coerceAtLeast(1)
-            elapsedMs
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            null
-        } finally {
-            cancelHandle?.dispose()
-            runCatching { socket.close() }
+        withTimeoutOrNull(timeoutMs.toLong() + 400L) {
+            val socket = Socket()
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { socket.close() }
+            }
+            val startNanos = System.nanoTime()
+            try {
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(ip, port), timeoutMs)
+                ((System.nanoTime() - startNanos) / 1_000_000L).toInt().coerceAtLeast(1)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { socket.close() }
+            }
         }
     }
 
@@ -152,72 +163,74 @@ class EdgeProbeEngine {
             return@withContext TlsProbeOutcome(false, reason = "invalid probePath")
         }
 
-        val rawSocket = Socket()
-        val sslSocketRef = AtomicReference<SSLSocket?>(null)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { sslSocketRef.get()?.close() }
-            runCatching { rawSocket.close() }
-        }
-        try {
-            rawSocket.tcpNoDelay = true
-            rawSocket.soTimeout = WS_READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, port), WS_CONNECT_TIMEOUT_MS)
-
-            val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
-            sslSocketRef.set(wrapped)
-            wrapped.soTimeout = WS_READ_TIMEOUT_MS
-            val params = wrapped.sslParameters
-            params.serverNames = listOf(SNIHostName(cleanHost))
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            wrapped.sslParameters = params
-
-            val handshakeStart = System.nanoTime()
-            wrapped.startHandshake()
-            val tlsMs = ((System.nanoTime() - handshakeStart) / 1_000_000L).toInt().coerceAtLeast(1)
-
-            if (!defaultHostnameVerifier.verify(cleanHost, wrapped.session)) {
-                return@withContext TlsProbeOutcome(false, tlsMs, reason = "hostname verify failed")
+        withTimeoutOrNull(TLS_HARD_DEADLINE_MS) {
+            val rawSocket = Socket()
+            val sslSocketRef = AtomicReference<SSLSocket?>(null)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { sslSocketRef.get()?.close() }
+                runCatching { rawSocket.close() }
             }
+            try {
+                rawSocket.tcpNoDelay = true
+                rawSocket.soTimeout = TLS_READ_TIMEOUT_MS
+                rawSocket.connect(InetSocketAddress(ip, port), TLS_CONNECT_TIMEOUT_MS)
 
-            val req = buildString {
-                append("GET ").append(path).append(" HTTP/1.1\r\n")
-                append("Host: ").append(cleanHost).append("\r\n")
-                append("User-Agent: Mozilla/5.0\r\n")
-                append("Accept: */*\r\n")
-                append("Connection: close\r\n\r\n")
+                val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
+                sslSocketRef.set(wrapped)
+                wrapped.soTimeout = TLS_READ_TIMEOUT_MS
+                val params = wrapped.sslParameters
+                params.serverNames = listOf(SNIHostName(cleanHost))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                wrapped.sslParameters = params
+
+                val handshakeStart = System.nanoTime()
+                wrapped.startHandshake()
+                val tlsMs = ((System.nanoTime() - handshakeStart) / 1_000_000L).toInt().coerceAtLeast(1)
+
+                if (!defaultHostnameVerifier.verify(cleanHost, wrapped.session)) {
+                    return@withTimeoutOrNull TlsProbeOutcome(false, tlsMs, reason = "hostname verify failed")
+                }
+
+                val req = buildString {
+                    append("GET ").append(path).append(" HTTP/1.1\r\n")
+                    append("Host: ").append(cleanHost).append("\r\n")
+                    append("User-Agent: Mozilla/5.0\r\n")
+                    append("Accept: */*\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                val out = wrapped.outputStream
+                out.write(req.toByteArray(Charsets.US_ASCII))
+                out.flush()
+
+                val stopAfterHeaders = (mode == ProbeMode.CUSTOM_HTTP && expectStatus in 300..399)
+                val rawResponse = readLimitedHttp(
+                    input = wrapped.inputStream,
+                    maxBytes = MAX_PROBE_READ_BYTES,
+                    stopAfterHeaders = stopAfterHeaders
+                )
+                val parsed = ProbeParser.parseHttpResponse(rawResponse)
+                    ?: return@withTimeoutOrNull TlsProbeOutcome(false, tlsMs, reason = "invalid http response")
+
+                val validation = when (mode) {
+                    ProbeMode.GENERIC_TRACE -> ProbeParser.validateGenericTrace(parsed, cleanHost)
+                    ProbeMode.CUSTOM_HTTP -> ProbeParser.validateCustomHttp(parsed, expectStatus, expectHeader)
+                }
+                TlsProbeOutcome(
+                    ok = validation.passed,
+                    tlsMs = tlsMs,
+                    colo = validation.colo,
+                    reason = validation.reason
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                TlsProbeOutcome(false, reason = t.message ?: t.javaClass.simpleName)
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { sslSocketRef.getAndSet(null)?.close() }
+                runCatching { rawSocket.close() }
             }
-            val out = wrapped.outputStream
-            out.write(req.toByteArray(Charsets.US_ASCII))
-            out.flush()
-
-            val stopAfterHeaders = (mode == ProbeMode.CUSTOM_HTTP && expectStatus in 300..399)
-            val rawResponse = readLimitedHttp(
-                input = wrapped.inputStream,
-                maxBytes = MAX_PROBE_READ_BYTES,
-                stopAfterHeaders = stopAfterHeaders
-            )
-            val parsed = ProbeParser.parseHttpResponse(rawResponse)
-                ?: return@withContext TlsProbeOutcome(false, tlsMs, reason = "invalid http response")
-
-            val validation = when (mode) {
-                ProbeMode.GENERIC_TRACE -> ProbeParser.validateGenericTrace(parsed, cleanHost)
-                ProbeMode.CUSTOM_HTTP -> ProbeParser.validateCustomHttp(parsed, expectStatus, expectHeader)
-            }
-            TlsProbeOutcome(
-                ok = validation.passed,
-                tlsMs = tlsMs,
-                colo = validation.colo,
-                reason = validation.reason
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            TlsProbeOutcome(false, reason = t.message ?: t.javaClass.simpleName)
-        } finally {
-            cancelHandle?.dispose()
-            runCatching { sslSocketRef.getAndSet(null)?.close() }
-            runCatching { rawSocket.close() }
-        }
+        } ?: TlsProbeOutcome(false, reason = "tls deadline exceeded")
     }
 
     /**
@@ -235,64 +248,65 @@ class EdgeProbeEngine {
         val path = wsPath.trim().let { if (it.isEmpty()) "/" else if (it.startsWith("/")) it else "/$it" }
         if (!ProbeParser.isSafeProbePath(path)) return@withContext false
 
-        val rawSocket = Socket()
-        val sslSocketRef = AtomicReference<SSLSocket?>(null)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { sslSocketRef.get()?.close() }
-            runCatching { rawSocket.close() }
-        }
-        try {
-            rawSocket.tcpNoDelay = true
-            rawSocket.soTimeout = WS_READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, port), WS_CONNECT_TIMEOUT_MS)
-
-            val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
-            sslSocketRef.set(wrapped)
-            wrapped.soTimeout = WS_READ_TIMEOUT_MS
-            val params = wrapped.sslParameters
-            params.serverNames = listOf(SNIHostName(cleanHost))
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            wrapped.sslParameters = params
-
-            wrapped.startHandshake()
-            if (!defaultHostnameVerifier.verify(cleanHost, wrapped.session)) {
-                return@withContext false
+        withTimeoutOrNull(WS_HARD_DEADLINE_MS) {
+            val rawSocket = Socket()
+            val sslSocketRef = AtomicReference<SSLSocket?>(null)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { sslSocketRef.get()?.close() }
+                runCatching { rawSocket.close() }
             }
+            try {
+                rawSocket.tcpNoDelay = true
+                rawSocket.soTimeout = WS_READ_TIMEOUT_MS
+                rawSocket.connect(InetSocketAddress(ip, port), WS_CONNECT_TIMEOUT_MS)
 
-            val keyBytes = ByteArray(16)
-            secureRandom.nextBytes(keyBytes)
-            val wsKey = Base64.getEncoder().encodeToString(keyBytes)
+                val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
+                sslSocketRef.set(wrapped)
+                wrapped.soTimeout = WS_READ_TIMEOUT_MS
+                val params = wrapped.sslParameters
+                params.serverNames = listOf(SNIHostName(cleanHost))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                wrapped.sslParameters = params
 
-            val req = buildString {
-                append("GET ").append(path).append(" HTTP/1.1\r\n")
-                append("Host: ").append(cleanHost).append("\r\n")
-                append("Upgrade: websocket\r\n")
-                append("Connection: Upgrade\r\n")
-                append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
-                append("Sec-WebSocket-Version: 13\r\n")
-                append("User-Agent: Mozilla/5.0\r\n\r\n")
+                wrapped.startHandshake()
+                if (!defaultHostnameVerifier.verify(cleanHost, wrapped.session)) {
+                    return@withTimeoutOrNull false
+                }
+
+                val keyBytes = ByteArray(16)
+                secureRandom.nextBytes(keyBytes)
+                val wsKey = Base64.getEncoder().encodeToString(keyBytes)
+
+                val req = buildString {
+                    append("GET ").append(path).append(" HTTP/1.1\r\n")
+                    append("Host: ").append(cleanHost).append("\r\n")
+                    append("Upgrade: websocket\r\n")
+                    append("Connection: Upgrade\r\n")
+                    append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                    append("Sec-WebSocket-Version: 13\r\n")
+                    append("User-Agent: Mozilla/5.0\r\n\r\n")
+                }
+                val out = wrapped.outputStream
+                out.write(req.toByteArray(Charsets.US_ASCII))
+                out.flush()
+
+                val headText = readLimitedHttp(
+                    input = wrapped.inputStream,
+                    maxBytes = 4096,
+                    stopAfterHeaders = true
+                )
+                val parsed = ProbeParser.parseHttpResponse(headText) ?: return@withTimeoutOrNull false
+                ProbeParser.validateWebSocketHandshake(parsed, wsKey)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { sslSocketRef.getAndSet(null)?.close() }
+                runCatching { rawSocket.close() }
             }
-            val out = wrapped.outputStream
-            out.write(req.toByteArray(Charsets.US_ASCII))
-            out.flush()
-
-            // Stop immediately once response headers end (\r\n\r\n) so an upgraded socket doesn't stall
-            val headText = readLimitedHttp(
-                input = wrapped.inputStream,
-                maxBytes = 4096,
-                stopAfterHeaders = true
-            )
-            val parsed = ProbeParser.parseHttpResponse(headText) ?: return@withContext false
-            ProbeParser.validateWebSocketHandshake(parsed, wsKey)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            false
-        } finally {
-            cancelHandle?.dispose()
-            runCatching { sslSocketRef.getAndSet(null)?.close() }
-            runCatching { rawSocket.close() }
-        }
+        } ?: false
     }
 
     /**
@@ -305,9 +319,11 @@ class EdgeProbeEngine {
         port: Int,
         selfPublicIp: String?
     ): IppureInfo? = withContext(Dispatchers.IO) {
-        retryOnceOnNull(delayMs = IPPURE_RETRY_DELAY_MS) {
-            currentCoroutineContext().ensureActive()
-            probeIppureOnce(ip, port, selfPublicIp)
+        withTimeoutOrNull(IPPURE_TOTAL_DEADLINE_MS) {
+            retryOnceOnNull(delayMs = IPPURE_RETRY_DELAY_MS) {
+                currentCoroutineContext().ensureActive()
+                probeIppureOnce(ip, port, selfPublicIp)
+            }
         }
     }
 
@@ -315,7 +331,7 @@ class EdgeProbeEngine {
         ip: String,
         port: Int,
         selfPublicIp: String?
-    ): IppureInfo? {
+    ): IppureInfo? = withTimeoutOrNull(IPPURE_ONCE_DEADLINE_MS) {
         currentCoroutineContext().ensureActive()
         val rawSocket = Socket()
         val sslSocketRef = AtomicReference<SSLSocket?>(null)
@@ -323,7 +339,7 @@ class EdgeProbeEngine {
             runCatching { sslSocketRef.get()?.close() }
             runCatching { rawSocket.close() }
         }
-        return try {
+        try {
             rawSocket.tcpNoDelay = true
             rawSocket.soTimeout = IPPURE_READ_TIMEOUT_MS
             rawSocket.connect(InetSocketAddress(ip, port), IPPURE_CONNECT_TIMEOUT_MS)
@@ -338,7 +354,7 @@ class EdgeProbeEngine {
 
             wrapped.startHandshake()
             if (!defaultHostnameVerifier.verify(IPPURE_HOST, wrapped.session)) {
-                return null
+                return@withTimeoutOrNull null
             }
 
             val req = buildString {
@@ -357,8 +373,8 @@ class EdgeProbeEngine {
                 maxBytes = MAX_IPPURE_READ_BYTES,
                 stopAfterHeaders = false
             )
-            val parsed = ProbeParser.parseHttpResponse(rawResponse) ?: return null
-            if (parsed.statusCode != 200) return null
+            val parsed = ProbeParser.parseHttpResponse(rawResponse) ?: return@withTimeoutOrNull null
+            if (parsed.statusCode != 200) return@withTimeoutOrNull null
             ProbeParser.parseIppureInfo(parsed.body, selfPublicIp)
         } catch (ce: CancellationException) {
             throw ce
@@ -368,6 +384,170 @@ class EdgeProbeEngine {
             cancelHandle?.dispose()
             runCatching { sslSocketRef.getAndSet(null)?.close() }
             runCatching { rawSocket.close() }
+        }
+    }
+
+    /**
+     * Checks Cloudflare Turnstile API through candidate ip:port to catch CF-mitigated dirty exits.
+     * Mirrors server-side Turnstile shield probe (true = blocked by CF 403/cf-mitigated/challenge).
+     */
+    suspend fun probeCfShieldBlocked(ip: String, port: Int): Boolean = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        withTimeoutOrNull(CF_SHIELD_DEADLINE_MS) {
+            val rawSocket = Socket()
+            val sslSocketRef = AtomicReference<SSLSocket?>(null)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { sslSocketRef.get()?.close() }
+                runCatching { rawSocket.close() }
+            }
+            try {
+                rawSocket.tcpNoDelay = true
+                rawSocket.soTimeout = CF_SHIELD_READ_TIMEOUT_MS
+                rawSocket.connect(InetSocketAddress(ip, port), CF_SHIELD_CONNECT_TIMEOUT_MS)
+
+                val wrapped = defaultSslFactory.createSocket(rawSocket, CF_SHIELD_HOST, port, true) as SSLSocket
+                sslSocketRef.set(wrapped)
+                wrapped.soTimeout = CF_SHIELD_READ_TIMEOUT_MS
+                val params = wrapped.sslParameters
+                params.serverNames = listOf(SNIHostName(CF_SHIELD_HOST))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                wrapped.sslParameters = params
+
+                wrapped.startHandshake()
+                if (!defaultHostnameVerifier.verify(CF_SHIELD_HOST, wrapped.session)) {
+                    return@withTimeoutOrNull false
+                }
+                val req = buildString {
+                    append("GET /turnstile/v0/api.js HTTP/1.1\r\n")
+                    append("Host: ").append(CF_SHIELD_HOST).append("\r\n")
+                    append("User-Agent: Mozilla/5.0\r\n")
+                    append("Accept: text/javascript,*/*;q=0.8\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                wrapped.outputStream.write(req.toByteArray(Charsets.US_ASCII))
+                wrapped.outputStream.flush()
+                val raw = readLimitedHttp(
+                    input = wrapped.inputStream,
+                    maxBytes = 4096,
+                    stopAfterHeaders = true
+                )
+                val parsed = ProbeParser.parseHttpResponse(raw) ?: return@withTimeoutOrNull false
+                val mitigated = parsed.firstHeader("cf-mitigated") != null
+                mitigated || parsed.statusCode == 403 || parsed.statusCode == 530
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { sslSocketRef.getAndSet(null)?.close() }
+                runCatching { rawSocket.close() }
+            }
+        } ?: false
+    }
+
+    /**
+     * Secondary HTTPS purity lookup via proxycheck.io/v2 for IPv6 exits (where IPPure omits fraudScore)
+     * or hits whose IPPure probe timed out. Includes in-memory cache and 30-min rate-limit cooldown.
+     */
+    suspend fun enrichWithProxyCheck(
+        ingressIp: String,
+        exitIp: String,
+        existingIsResidential: Boolean,
+        existingCountry: String,
+        existingAsn: Int,
+        existingOrg: String
+    ): ProxyCheckScoredResult? = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val now = System.currentTimeMillis()
+        val cleanExit = exitIp.trim()
+        val cleanIngress = ingressIp.trim()
+        val queryIps = ArrayList<String>(2)
+        if (cleanExit.isNotEmpty()) queryIps.add(cleanExit)
+        if (cleanIngress.isNotEmpty() && !cleanIngress.equals(cleanExit, ignoreCase = true)) {
+            queryIps.add(cleanIngress)
+        }
+        if (queryIps.isEmpty()) return@withContext null
+
+        val missing = queryIps.filter { !proxyCheckCache.containsKey(it) }
+        if (missing.isNotEmpty() && now >= proxyCheckCooldownUntilMs) {
+            withTimeoutOrNull(PROXYCHECK_DEADLINE_MS) {
+                val fetched = fetchProxyCheckBatch(missing)
+                if (fetched == null) {
+                    proxyCheckCooldownUntilMs = System.currentTimeMillis() + PROXYCHECK_COOLDOWN_MS
+                } else {
+                    for ((ip, info) in fetched) {
+                        proxyCheckCache[ip] = info
+                    }
+                }
+            }
+        }
+
+        val exitInfo = if (cleanExit.isNotEmpty()) proxyCheckCache[cleanExit] else null
+        val ingressInfo = if (cleanIngress.isNotEmpty()) proxyCheckCache[cleanIngress] else null
+        ProbeParser.computeProxyCheckScoring(
+            exitIp = cleanExit,
+            ingressIp = cleanIngress,
+            exitInfo = exitInfo,
+            ingressInfo = ingressInfo,
+            existingIsResidential = existingIsResidential,
+            existingCountry = existingCountry,
+            existingAsn = existingAsn,
+            existingOrg = existingOrg
+        )
+    }
+
+    private suspend fun fetchProxyCheckBatch(ips: List<String>): Map<String, ProxyCheckInfo>? {
+        val connRef = AtomicReference<HttpURLConnection?>(null)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { connRef.get()?.disconnect() }
+        }
+        return try {
+            val formBody = "ips=" + URLEncoder.encode(ips.joinToString(","), "UTF-8")
+            val conn = (URL(PROXYCHECK_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                instanceFollowRedirects = false
+                connectTimeout = PROXYCHECK_CONNECT_TIMEOUT_MS
+                readTimeout = PROXYCHECK_READ_TIMEOUT_MS
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "CFEdgeScanner/1.3")
+            }
+            connRef.set(conn)
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(formBody)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code == 429 || code == 403) {
+                runCatching { conn.errorStream?.close() }
+                return null
+            }
+            if (code !in 200..299) {
+                runCatching { conn.errorStream?.close() }
+                return emptyMap()
+            }
+            val body = conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var total = 0
+                while (total < MAX_IPPURE_READ_BYTES) {
+                    val n = input.read(buf, 0, minOf(buf.size, MAX_IPPURE_READ_BYTES - total))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+            ProbeParser.parseProxyCheckMap(body)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyMap()
+        } finally {
+            cancelHandle?.dispose()
+            runCatching { connRef.getAndSet(null)?.disconnect() }
         }
     }
 
@@ -452,15 +632,28 @@ class EdgeProbeEngine {
         const val TCP_TIMEOUT_MS = 1200
         const val TLS_CONNECT_TIMEOUT_MS = 1500
         const val TLS_READ_TIMEOUT_MS = 2200
+        const val TLS_HARD_DEADLINE_MS = 4200L
         const val WS_CONNECT_TIMEOUT_MS = 1800
         const val WS_READ_TIMEOUT_MS = 2200
+        const val WS_HARD_DEADLINE_MS = 3800L
         const val IPPURE_CONNECT_TIMEOUT_MS = 2500
         const val IPPURE_READ_TIMEOUT_MS = 4500
+        const val IPPURE_ONCE_DEADLINE_MS = 5500L
+        const val IPPURE_TOTAL_DEADLINE_MS = 11500L
         const val IPPURE_RETRY_DELAY_MS = 150L
+        const val CF_SHIELD_CONNECT_TIMEOUT_MS = 2000
+        const val CF_SHIELD_READ_TIMEOUT_MS = 2500
+        const val CF_SHIELD_DEADLINE_MS = 4000L
+        const val PROXYCHECK_CONNECT_TIMEOUT_MS = 3500
+        const val PROXYCHECK_READ_TIMEOUT_MS = 4000
+        const val PROXYCHECK_DEADLINE_MS = 5500L
+        const val PROXYCHECK_COOLDOWN_MS = 30L * 60L * 1000L
         const val MAX_PROBE_READ_BYTES = 8192
         const val MAX_IPPURE_READ_BYTES = 16384
         const val MAX_SIMPLE_GET_BYTES = 2 * 1024 * 1024
         const val IPPURE_HOST = "my.ippure.com"
+        const val CF_SHIELD_HOST = "challenges.cloudflare.com"
+        const val PROXYCHECK_URL = "https://proxycheck.io/v2/?vpn=1&asn=1&risk=1"
 
         /**
          * Bounded single retry helper (max 2 attempts total) with coroutine cancellation safety.

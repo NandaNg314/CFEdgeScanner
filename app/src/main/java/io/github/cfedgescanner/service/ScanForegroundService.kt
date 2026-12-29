@@ -17,6 +17,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import io.github.cfedgescanner.BuildConfig
 import io.github.cfedgescanner.R
 import io.github.cfedgescanner.core.IpFilter
 import io.github.cfedgescanner.core.ProbeParser
@@ -54,6 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -175,17 +177,22 @@ class ScanForegroundService : Service() {
         registerBatteryMonitor()
 
         scanJob = serviceScope.launch {
-            val workQueue = ConcurrentLinkedQueue<CandidateEndpoint>()
+            val workQueue = ConcurrentLinkedDeque<CandidateEndpoint>()
             val enqueuedKeys = ConcurrentHashMap.newKeySet<String>()
             val testedIps = ConcurrentHashMap.newKeySet<String>()
+            val altPortsQueuedIps = ConcurrentHashMap.newKeySet<String>()
             val pendingCooldownIps = ConcurrentLinkedQueue<String>()
-            val deepDivedSubnets = ConcurrentHashMap.newKeySet<Long>()
+            val deepDiveHitsPerSubnet = ConcurrentHashMap<Long, AtomicInteger>()
+            val deepDiveSweptFull = ConcurrentHashMap.newKeySet<Long>()
+            val deepDiveAddedCount = AtomicInteger(0)
 
             val scannedCount = AtomicInteger(loadedCheckpoint?.scannedCount ?: 0)
             val totalPlanned = AtomicInteger(loadedCheckpoint?.totalPlanned ?: 0)
             val hitCount = AtomicInteger(loadedCheckpoint?.hitCount ?: 0)
+            val newDiscoveryCount = AtomicInteger(0)
             val residentialCount = AtomicInteger(loadedCheckpoint?.residentialCount ?: 0)
             val selfExitBlocked = AtomicInteger(loadedCheckpoint?.selfExitBlockedCount ?: 0)
+            val cfShieldBlockedCount = AtomicInteger(0)
             val slowSkipped = AtomicInteger(0)
             val unknownRiskCount = AtomicInteger(0)
             val hitTargetReached = AtomicBoolean(false)
@@ -195,7 +202,15 @@ class ScanForegroundService : Service() {
             val lastUiNotifyMs = AtomicLong(0L)
             val lastCheckpointSavedAt = AtomicInteger(sessionScannedStart)
             var selfPublicIp = ""
+            var feedIpsSnapshot: Set<String> = emptySet()
             val maxTlsMs = config.maxTlsMs
+            val altPorts = if (effectiveProfile == ScanProfile.NORMAL) {
+                config.normalPorts.filter { it != 443 }
+            } else {
+                emptyList()
+            }
+            val deepDiveBudget = if (effectiveProfile == ScanProfile.NORMAL) 4000 else 300
+            val deepDiveFirstBatch = if (effectiveProfile == ScanProfile.NORMAL) 48 else 12
 
             fun flushCooldownBatch() {
                 val batch = ArrayList<String>(128)
@@ -244,8 +259,10 @@ class ScanForegroundService : Service() {
                     scannedCount = scannedCount.get(),
                     totalPlanned = totalPlanned.get(),
                     hitCount = hitCount.get(),
+                    newDiscoveryCount = newDiscoveryCount.get(),
                     residentialCount = residentialCount.get(),
                     selfExitBlockedCount = selfExitBlocked.get(),
+                    cfShieldBlockedCount = cfShieldBlockedCount.get(),
                     slowSkippedCount = slowSkipped.get(),
                     unknownRiskCount = unknownRiskCount.get(),
                     maxTlsMs = maxTlsMs,
@@ -333,6 +350,7 @@ class ScanForegroundService : Service() {
                 }
 
                 scanStartMs.set(System.currentTimeMillis())
+                feedIpsSnapshot = feedClient.getCachedFeedIpsSet()
                 publishProgress(
                     ScanPhase.SCANNING,
                     getString(R.string.status_scanning_region, effectiveRegion),
@@ -345,11 +363,6 @@ class ScanForegroundService : Service() {
                     TokenBucketLimiter(ratePerSec = effectiveProfile.rateLimitPerSec, jitterRatio = 0.25)
                 } else {
                     null
-                }
-                val maxHardCap = if (effectiveProfile == ScanProfile.GENTLE) {
-                    ScanProfile.GENTLE.maxIps
-                } else {
-                    ScanProfile.NORMAL.maxIps + 2000
                 }
 
                 coroutineScope {
@@ -381,6 +394,19 @@ class ScanForegroundService : Service() {
                                 pendingCooldownIps.add(ep.ip)
 
                                 if (tcpMs != null) {
+                                    // Dynamic alternate-port probing ONLY for alive hosts (eliminates ~15k dead-IP timeouts)
+                                    if (altPorts.isNotEmpty() && ep.port == 443 && altPortsQueuedIps.add(ep.ip)) {
+                                        var altAdded = 0
+                                        for (altPort in altPorts) {
+                                            val altEp = CandidateEndpoint(ep.ip, altPort, ep.sourceAsn)
+                                            if (enqueuedKeys.add(altEp.key)) {
+                                                workQueue.addFirst(altEp)
+                                                altAdded++
+                                            }
+                                        }
+                                        if (altAdded > 0) totalPlanned.addAndGet(altAdded)
+                                    }
+
                                     val tlsResult = tlsSemaphore.withPermit {
                                         probeEngine.probeTlsHttp(
                                             ip = ep.ip,
@@ -394,7 +420,7 @@ class ScanForegroundService : Service() {
                                     }
 
                                     if (tlsResult.ok) {
-                                        // Enforce max TLS latency gate before early-stop, WS/IPPure probes, and saving
+                                        // Enforce max TLS latency gate before early-stop, WS/IPPure/Shield probes, and saving
                                         if (maxTlsMs > 0 && tlsResult.tlsMs > maxTlsMs) {
                                             slowSkipped.incrementAndGet()
                                         } else {
@@ -410,26 +436,68 @@ class ScanForegroundService : Service() {
                                                 false
                                             }
 
+                                            val cfShieldBlocked = if (config.enableCfShield) {
+                                                tlsSemaphore.withPermit {
+                                                    probeEngine.probeCfShieldBlocked(ep.ip, ep.port)
+                                                }
+                                            } else {
+                                                false
+                                            }
+
                                             val ippure = tlsSemaphore.withPermit {
                                                 probeEngine.probeIppure(ep.ip, ep.port, selfPublicIp)
                                             }
+
+                                            var exitIp = ippure?.exitIp.orEmpty()
+                                            var fraudScore = ippure?.fraudScore ?: -1
+                                            var isRes = ippure?.isResidential ?: false
+                                            val isBcast = ippure?.isBroadcast ?: false
+                                            var realCountry = ippure?.realCountry.orEmpty()
+                                            var asn = ippure?.asn ?: ep.sourceAsn
+                                            var org = ippure?.org.orEmpty()
+                                            val isSelfExit = ippure?.isSelfExit ?: false
+
+                                            // Secondary HTTPS purity check (proxycheck.io/v2) for IPv6 exits
+                                            // where IPPure omits fraudScore or when IPPure timed out.
+                                            if (!isSelfExit && fraudScore !in 0..100) {
+                                                val pcScored = probeEngine.enrichWithProxyCheck(
+                                                    ingressIp = ep.ip,
+                                                    exitIp = exitIp,
+                                                    existingIsResidential = isRes,
+                                                    existingCountry = realCountry,
+                                                    existingAsn = asn,
+                                                    existingOrg = org
+                                                )
+                                                if (pcScored != null) {
+                                                    fraudScore = pcScored.fraudScore
+                                                    isRes = pcScored.isResidential
+                                                    if (realCountry.isBlank()) realCountry = pcScored.countryCode
+                                                    if (asn <= 0) asn = pcScored.asn
+                                                    if (org.isBlank()) org = pcScored.org
+                                                }
+                                            }
+
+                                            val isNewDiscovery = ep.ip !in feedIpsSnapshot &&
+                                                !IpFilter.isCloudflareOfficial(ep.ip)
 
                                             val hit = HitResult(
                                                 ip = ep.ip,
                                                 port = ep.port,
                                                 colo = tlsResult.colo,
                                                 tlsMs = tlsResult.tlsMs,
-                                                exitIp = ippure?.exitIp.orEmpty(),
-                                                fraudScore = ippure?.fraudScore ?: -1,
-                                                isResidential = ippure?.isResidential ?: false,
-                                                isBroadcast = ippure?.isBroadcast ?: false,
-                                                realCountry = ippure?.realCountry.orEmpty(),
-                                                asn = ippure?.asn ?: ep.sourceAsn,
-                                                org = ippure?.org.orEmpty(),
-                                                isSelfExit = ippure?.isSelfExit ?: false,
+                                                exitIp = exitIp,
+                                                fraudScore = fraudScore,
+                                                isResidential = isRes,
+                                                isBroadcast = isBcast,
+                                                realCountry = realCountry,
+                                                asn = asn,
+                                                org = org,
+                                                isSelfExit = isSelfExit,
                                                 wsOk = wsOk,
                                                 uploaded = false,
-                                                foundAt = System.currentTimeMillis()
+                                                foundAt = System.currentTimeMillis(),
+                                                cfShieldBlocked = cfShieldBlocked,
+                                                isNewDiscovery = isNewDiscovery
                                             )
 
                                             database.upsertResult(hit)
@@ -437,11 +505,16 @@ class ScanForegroundService : Service() {
 
                                             if (hit.isSelfExit) {
                                                 selfExitBlocked.incrementAndGet()
+                                            } else if (hit.cfShieldBlocked) {
+                                                cfShieldBlockedCount.incrementAndGet()
                                             } else {
                                                 if (hit.fraudScore !in 0..100) {
                                                     unknownRiskCount.incrementAndGet()
                                                 }
                                                 val validHits = hitCount.incrementAndGet()
+                                                if (hit.isNewDiscovery) {
+                                                    newDiscoveryCount.incrementAndGet()
+                                                }
                                                 if (hit.isTrueResidential) {
                                                     residentialCount.incrementAndGet()
                                                 }
@@ -454,31 +527,42 @@ class ScanForegroundService : Service() {
                                                     hitTargetReached.set(true)
                                                 }
 
-                                                // NORMAL profile deep-dives 16 randomized unscanned IPs in the hit /24
-                                                if (effectiveProfile == ScanProfile.NORMAL &&
-                                                    effectiveProfile.deepDivePerHit24 > 0 &&
-                                                    totalPlanned.get() < maxHardCap
-                                                ) {
+                                                // Smart hot-/24 deep-dive at front of deque (independent budget!):
+                                                // - 1st hit in /24 -> +12 (Gentle) or +48 (Normal) random neighbors
+                                                // - 2nd distinct hit IP in /24 (Normal) -> sweep remaining full /24!
+                                                if (!hit.isCfOfficial && deepDiveAddedCount.get() < deepDiveBudget) {
                                                     val ipLong = IpFilter.parseIpv4ToLong(ep.ip)
                                                     if (ipLong != null) {
                                                         val subnet24 = ipLong ushr 8
-                                                        if (deepDivedSubnets.add(subnet24)) {
+                                                        val hitsIn24 = deepDiveHitsPerSubnet
+                                                            .computeIfAbsent(subnet24) { AtomicInteger(0) }
+                                                            .incrementAndGet()
+                                                        val remainingBudget = deepDiveBudget - deepDiveAddedCount.get()
+                                                        val targetBatch = when {
+                                                            hitsIn24 == 1 -> minOf(deepDiveFirstBatch, remainingBudget)
+                                                            effectiveProfile == ScanProfile.NORMAL &&
+                                                                hitsIn24 >= 2 &&
+                                                                deepDiveSweptFull.add(subnet24) ->
+                                                                minOf(254, remainingBudget)
+                                                            else -> 0
+                                                        }
+                                                        if (targetBatch > 0) {
                                                             val extras = SubnetSampler.sampleDeepDiveInSame24(
                                                                 hitIp = ep.ip,
-                                                                count = effectiveProfile.deepDivePerHit24,
+                                                                count = targetBatch,
                                                                 excludedIps = testedIps,
                                                                 allowCfOfficial = config.includeCfOfficial
                                                             )
                                                             var added = 0
                                                             for (extraIp in extras) {
-                                                                if (totalPlanned.get() + added >= maxHardCap) break
-                                                                val candidate = CandidateEndpoint(extraIp, ep.port, ep.sourceAsn)
+                                                                val candidate = CandidateEndpoint(extraIp, 443, ep.sourceAsn)
                                                                 if (enqueuedKeys.add(candidate.key)) {
-                                                                    workQueue.add(candidate)
+                                                                    workQueue.addFirst(candidate)
                                                                     added++
                                                                 }
                                                             }
                                                             if (added > 0) {
+                                                                deepDiveAddedCount.addAndGet(added)
                                                                 totalPlanned.addAndGet(added)
                                                             }
                                                         }
@@ -648,13 +732,35 @@ class ScanForegroundService : Service() {
         val preset = PresetCatalog.findById(regionId)
         val slots = ArrayList<List<CandidateEndpoint>>()
 
-        // Slot 1: Curated active public feeds (~35%)
+        // Slot 0 (Personal Edition only): curated private gold /24 seeds + live pool /24s (high-priority discovery!)
+        if (BuildConfig.IS_PERSONAL_EDITION) {
+            val personalCidrs = LinkedHashSet<String>()
+            val seedMap = ProbeParser.parsePersonalSeedCidrs(BuildConfig.PERSONAL_SEED_CIDRS)
+            seedMap[regionId.uppercase()]?.let { personalCidrs.addAll(it) }
+            val (_, _, livePoolCidrs) = settings.loadPoolContextCache()
+            personalCidrs.addAll(livePoolCidrs)
+            val personalTarget = (maxIps * 45) / 100
+            if (personalCidrs.isNotEmpty() && personalTarget > 0) {
+                val personalIps = SubnetSampler.sampleAcross24(
+                    cidrStrings = personalCidrs.toList(),
+                    maxCount = personalTarget,
+                    cooldownIps = cooldownIps,
+                    allowCfOfficial = allowCf
+                )
+                if (personalIps.isNotEmpty()) {
+                    slots.add(personalIps.map { CandidateEndpoint(it, 443) })
+                }
+            }
+        }
+
+        // Slot 1: Curated active public feeds
         onStatus(getString(R.string.status_fetching_feeds))
         val feedCandidates = feedClient.getCandidatesForRegion(preset.countryCodes, allowCfOfficial = allowCf)
         val regionalFeeds = feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
         val anyFeeds = feedCandidates.filter { it.cc == "ANY" }.shuffled()
 
-        val feedTarget = (maxIps * 35) / 100
+        val feedPct = if (BuildConfig.IS_PERSONAL_EDITION) 15 else 35
+        val feedTarget = (maxIps * feedPct) / 100
         val feedSlot = ArrayList<CandidateEndpoint>(feedTarget)
         val feedSeen = HashSet<String>()
         for (fc in (regionalFeeds + anyFeeds)) {
@@ -668,7 +774,7 @@ class ScanForegroundService : Service() {
         }
         if (feedSlot.isNotEmpty()) slots.add(feedSlot)
 
-        // Slot 2: Active /24 neighbor expansion from regional feed hits + curated seed /24s (~35%)
+        // Slot 2: Active /24 neighbor expansion from regional feed hits + curated seed /24s
         val neighborCidrs = LinkedHashSet<String>()
         for (fc in regionalFeeds) {
             val parts = fc.ip.split('.')
@@ -677,7 +783,8 @@ class ScanForegroundService : Service() {
             }
         }
         neighborCidrs.addAll(preset.seedCidrs)
-        val neighborTarget = (maxIps * 35) / 100
+        val neighborPct = if (BuildConfig.IS_PERSONAL_EDITION) 20 else 35
+        val neighborTarget = (maxIps * neighborPct) / 100
         if (neighborCidrs.isNotEmpty() && neighborTarget > 0) {
             val neighborIps = SubnetSampler.sampleAcross24(
                 cidrStrings = neighborCidrs.toList(),
@@ -690,9 +797,10 @@ class ScanForegroundService : Service() {
             }
         }
 
-        // Slot 3: High-density IDC/VPS ASNs (~20%)
-        val idcAsns = preset.idcAsns.shuffled().take(4)
-        val idcTarget = (maxIps * 20) / 100
+        // Slot 3: Boutique high-density IDC/VPS ASNs
+        val idcAsns = preset.idcAsns.shuffled().take(5)
+        val idcPct = if (BuildConfig.IS_PERSONAL_EDITION) 15 else 20
+        val idcTarget = (maxIps * idcPct) / 100
         if (idcAsns.isNotEmpty() && idcTarget > 0) {
             val idcCidrs = asnClient.getPrefixesForAsns(idcAsns) { done, total, asn ->
                 onStatus(getString(R.string.status_fetching_asn, done, total, asn))
@@ -763,22 +871,8 @@ class ScanForegroundService : Service() {
             idx++
         }
 
-        val primaryList = primaryMerged.values.toList()
-        if (profile == ScanProfile.GENTLE || ports.size <= 1) {
-            return primaryList
-        }
-
-        // For NORMAL mode, append alternate ports round-robin after primary pass
-        val finalMerged = LinkedHashMap<String, CandidateEndpoint>()
-        for (ep in primaryList) finalMerged.putIfAbsent(ep.key, ep)
-        val altPorts = ports.filter { it != 443 }
-        for (port in altPorts) {
-            for (ep in primaryList) {
-                val alt = CandidateEndpoint(ep.ip, port, ep.sourceAsn)
-                finalMerged.putIfAbsent(alt.key, alt)
-            }
-        }
-        return finalMerged.values.toList()
+        // Primary list only: alternate ports are probed dynamically ONLY for alive hosts (saves ~15k timeouts).
+        return primaryMerged.values.toList()
     }
 
     private suspend fun runAutoUpload(regionId: String, config: ScanConfig) {
@@ -786,6 +880,11 @@ class ScanForegroundService : Service() {
             phase = ScanPhase.UPLOADING,
             statusDetail = getString(R.string.status_uploading)
         )
+        val inPoolIps = if (BuildConfig.IS_PERSONAL_EDITION) {
+            settings.loadPoolContextCache().second
+        } else {
+            emptySet()
+        }
         val unuploaded = database.getAllResults(config.maxTlsMs).filter { !it.uploaded }
         val report = ingestClient.uploadHits(
             workerUrl = settings.getWorkerUrl(),
@@ -794,7 +893,8 @@ class ScanForegroundService : Service() {
             onlyClean = config.onlyCleanUpload,
             onlyResidential = config.onlyResidentialUpload,
             regionId = regionId,
-            maxTlsMs = config.maxTlsMs
+            maxTlsMs = config.maxTlsMs,
+            inPoolIps = inPoolIps
         )
         if (report.uploadedEndpoints.isNotEmpty()) {
             database.markUploaded(report.uploadedEndpoints)
@@ -809,10 +909,14 @@ class ScanForegroundService : Service() {
             phase = ScanPhase.COMPLETED,
             lastUploadSummary = summary
         )
-        _queueStatusFlow.value = ingestClient.fetchStatus(
+        val updatedStatus = ingestClient.fetchStatus(
             settings.getWorkerUrl(),
             settings.getBearerToken()
         )
+        if (updatedStatus.poolCount > 0) {
+            settings.savePoolContextCache(updatedStatus.poolCount, updatedStatus.poolIps, updatedStatus.poolCidrs)
+        }
+        _queueStatusFlow.value = updatedStatus
     }
 
     private fun requestStopInternal(reason: StopReason) {
@@ -1011,20 +1115,34 @@ class ScanForegroundService : Service() {
             _hitsFlow.value = hits
             val current = _progressFlow.value
             if (!current.isActive) {
-                val validHits = hits.count { !it.isSelfExit }
-                val resHits = hits.count { !it.isSelfExit && it.isTrueResidential }
+                val validHits = hits.count { !it.isSelfExit && !it.cfShieldBlocked }
+                val newHits = hits.count { !it.isSelfExit && !it.cfShieldBlocked && it.isNewDiscovery }
+                val resHits = hits.count { !it.isSelfExit && !it.cfShieldBlocked && it.isTrueResidential }
                 val selfBlocked = hits.count { it.isSelfExit }
-                val unknownRisk = hits.count { !it.isSelfExit && it.fraudScore !in 0..100 }
+                val cfBlocked = hits.count { it.cfShieldBlocked }
+                val unknownRisk = hits.count { !it.isSelfExit && !it.cfShieldBlocked && it.fraudScore !in 0..100 }
                 _progressFlow.value = current.copy(
                     regionId = settings.getSelectedRegionId(),
                     profile = settings.getScanProfile(),
                     hitCount = validHits,
+                    newDiscoveryCount = newHits,
                     residentialCount = resHits,
                     selfExitBlockedCount = selfBlocked,
+                    cfShieldBlockedCount = cfBlocked,
                     unknownRiskCount = unknownRisk,
                     maxTlsMs = maxTlsMs,
                     hasCheckpoint = db.hasCheckpoint()
                 )
+            }
+            if (BuildConfig.IS_PERSONAL_EDITION && _queueStatusFlow.value.poolCount == 0) {
+                val (pCount, pIps, pCidrs) = settings.loadPoolContextCache()
+                if (pCount > 0) {
+                    _queueStatusFlow.value = _queueStatusFlow.value.copy(
+                        poolCount = pCount,
+                        poolIps = pIps,
+                        poolCidrs = pCidrs
+                    )
+                }
             }
         }
 
@@ -1048,8 +1166,10 @@ class ScanForegroundService : Service() {
                     scannedCount = 0,
                     totalPlanned = 0,
                     hitCount = 0,
+                    newDiscoveryCount = 0,
                     residentialCount = 0,
                     selfExitBlockedCount = 0,
+                    cfShieldBlockedCount = 0,
                     slowSkippedCount = 0,
                     unknownRiskCount = 0,
                     hasCheckpoint = false,
@@ -1066,6 +1186,9 @@ class ScanForegroundService : Service() {
                     workerUrl = settings.getWorkerUrl(),
                     bearerToken = settings.getBearerToken()
                 )
+                if (status.poolCount > 0) {
+                    settings.savePoolContextCache(status.poolCount, status.poolIps, status.poolCidrs)
+                }
                 _queueStatusFlow.value = status
                 status
             }
@@ -1076,6 +1199,11 @@ class ScanForegroundService : Service() {
                 val settings = SecureSettingsStore.getInstance(context)
                 val maxTlsMs = settings.getMaxTlsMs()
                 val hits = db.getAllResults(maxTlsMs)
+                val inPoolIps = if (BuildConfig.IS_PERSONAL_EDITION) {
+                    settings.loadPoolContextCache().second
+                } else {
+                    emptySet()
+                }
                 val report = IngestClient().uploadHits(
                     workerUrl = settings.getWorkerUrl(),
                     bearerToken = settings.getBearerToken(),
@@ -1083,17 +1211,22 @@ class ScanForegroundService : Service() {
                     onlyClean = settings.isOnlyCleanUpload(),
                     onlyResidential = settings.isOnlyResidentialUpload(),
                     regionId = settings.getSelectedRegionId(),
-                    maxTlsMs = maxTlsMs
+                    maxTlsMs = maxTlsMs,
+                    inPoolIps = inPoolIps
                 )
                 if (report.uploadedEndpoints.isNotEmpty()) {
                     db.markUploaded(report.uploadedEndpoints)
                     _hitsFlow.value = db.getAllResults(maxTlsMs)
                 }
                 if (report.ok) {
-                    _queueStatusFlow.value = IngestClient().fetchStatus(
+                    val refreshed = IngestClient().fetchStatus(
                         settings.getWorkerUrl(),
                         settings.getBearerToken()
                     )
+                    if (refreshed.poolCount > 0) {
+                        settings.savePoolContextCache(refreshed.poolCount, refreshed.poolIps, refreshed.poolCidrs)
+                    }
+                    _queueStatusFlow.value = refreshed
                 }
                 report
             }

@@ -29,6 +29,15 @@ class HitResultAdapter(
             }
         }
 
+    @Volatile
+    var inPoolIps: Set<String> = emptySet()
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): HitViewHolder {
         val binding = ItemHitResultBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
@@ -37,7 +46,7 @@ class HitResultAdapter(
     }
 
     override fun onBindViewHolder(holder: HitViewHolder, position: Int) {
-        holder.bind(getItem(position), maxTlsMs)
+        holder.bind(getItem(position), maxTlsMs, inPoolIps)
     }
 
     class HitViewHolder(
@@ -45,7 +54,7 @@ class HitResultAdapter(
         private val onItemClick: (HitResult) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(item: HitResult, maxTlsMs: Int) {
+        fun bind(item: HitResult, maxTlsMs: Int, inPoolIps: Set<String>) {
             val ctx = binding.root.context
             val isSlow = item.isSlow(maxTlsMs)
             binding.tvEndpoint.text = item.endpoint
@@ -53,12 +62,17 @@ class HitResultAdapter(
             binding.tvLatency.setTextColor(
                 ContextCompat.getColor(ctx, if (isSlow) R.color.pill_amber_fg else R.color.text_secondary)
             )
-            binding.cardHit.alpha = if (item.isSelfExit) 0.55f else 1.0f
+            binding.cardHit.alpha = if (item.isSelfExit || item.cfShieldBlocked) 0.55f else 1.0f
 
-            // Node type / CF official / self-exit badge
+            // Node type / CF official / self-exit / CF shield badge
             when {
                 item.isSelfExit -> {
                     binding.tvTypeBadge.setText(R.string.badge_self_exit)
+                    binding.tvTypeBadge.setBackgroundResource(R.drawable.bg_pill_red)
+                    binding.tvTypeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.pill_red_fg))
+                }
+                item.cfShieldBlocked -> {
+                    binding.tvTypeBadge.setText(R.string.badge_cf_shield_blocked)
                     binding.tvTypeBadge.setBackgroundResource(R.drawable.bg_pill_red)
                     binding.tvTypeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.pill_red_fg))
                 }
@@ -137,6 +151,8 @@ class HitResultAdapter(
 
             binding.tvWsBadge.visibility = if (item.wsOk) View.VISIBLE else View.GONE
             binding.tvSlowBadge.visibility = if (isSlow) View.VISIBLE else View.GONE
+            binding.tvNewBadge.visibility = if (item.isNewDiscovery && !item.isSelfExit && !item.cfShieldBlocked) View.VISIBLE else View.GONE
+            binding.tvInPoolBadge.visibility = if (inPoolIps.isNotEmpty() && item.ip in inPoolIps) View.VISIBLE else View.GONE
             binding.tvUploadedBadge.visibility = if (item.uploaded) View.VISIBLE else View.GONE
 
             // Explicit real exit country + risk unknown indicator + ASN + Org + exit IP
