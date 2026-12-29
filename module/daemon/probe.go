@@ -39,6 +39,7 @@ type Hit struct {
 	FraudScore    int    `json:"fraud_score"`
 	IsResidential bool   `json:"is_residential"`
 	IsBroadcast   bool   `json:"is_broadcast"`
+	IsCFOfficial  bool   `json:"is_cf_official"`
 	ExitIP        string `json:"exit_ip"`
 	IsSelfExit    bool   `json:"is_self_exit"`
 	ProbeMode     string `json:"probe_mode"`

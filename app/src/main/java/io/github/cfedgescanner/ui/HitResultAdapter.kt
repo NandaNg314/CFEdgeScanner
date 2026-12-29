@@ -41,12 +41,17 @@ class HitResultAdapter(
             binding.tvLatency.text = ctx.getString(R.string.latency_format, item.tlsMs)
             binding.cardHit.alpha = if (item.isSelfExit) 0.55f else 1.0f
 
-            // Node type / self-exit badge
+            // Node type / CF official / self-exit badge
             when {
                 item.isSelfExit -> {
                     binding.tvTypeBadge.setText(R.string.badge_self_exit)
                     binding.tvTypeBadge.setBackgroundResource(R.drawable.bg_pill_red)
                     binding.tvTypeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.pill_red_fg))
+                }
+                item.isCfOfficial -> {
+                    binding.tvTypeBadge.setText(R.string.badge_cf_official)
+                    binding.tvTypeBadge.setBackgroundResource(R.drawable.bg_pill_amber)
+                    binding.tvTypeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.pill_amber_fg))
                 }
                 item.isTrueResidential -> {
                     binding.tvTypeBadge.setText(R.string.badge_residential)

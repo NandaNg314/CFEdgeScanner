@@ -40,11 +40,12 @@ object SubnetSampler {
         cidrStrings: List<String>,
         maxCount: Int,
         cooldownIps: Set<String> = emptySet(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        allowCfOfficial: Boolean = false
     ): List<String> {
         if (maxCount <= 0 || cidrStrings.isEmpty()) return emptyList()
 
-        val sources = buildSources(cidrStrings)
+        val sources = buildSources(cidrStrings, allowCfOfficial)
         if (sources.isEmpty()) return emptyList()
 
         val totalBuckets = sources.sumOf { it.bucketCount }
@@ -87,7 +88,8 @@ object SubnetSampler {
                     cursorMap = perBucketHostCursor,
                     cooldownLongs = cooldownLongs,
                     sampledLongs = sampledLongs,
-                    random = random
+                    random = random,
+                    allowCfOfficial = allowCfOfficial
                 )
 
                 if (candidate != null) {
@@ -114,7 +116,8 @@ object SubnetSampler {
         hitIp: String,
         count: Int = 16,
         excludedIps: Set<String> = emptySet(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        allowCfOfficial: Boolean = false
     ): List<String> {
         if (count <= 0) return emptyList()
         val ipLong = IpFilter.parseIpv4ToLong(hitIp) ?: return emptyList()
@@ -129,7 +132,7 @@ object SubnetSampler {
         val candidates = ArrayList<Long>(254)
         for (host in 1..254) {
             val candidate = subnetBase or host.toLong()
-            if (candidate !in excludedLongs && IpFilter.isScannableIp(candidate)) {
+            if (candidate !in excludedLongs && IpFilter.isScannableIp(candidate, allowCfOfficial)) {
                 candidates.add(candidate)
             }
         }
@@ -137,12 +140,12 @@ object SubnetSampler {
         return candidates.take(count).map { IpFilter.longToIpv4(it) }
     }
 
-    private fun buildSources(cidrStrings: List<String>): List<BucketSource> {
+    private fun buildSources(cidrStrings: List<String>, allowCfOfficial: Boolean): List<BucketSource> {
         val uniqueBlocks = LinkedHashSet<CidrBlock>()
         for (raw in cidrStrings) {
             val block = IpFilter.parseCidr(raw) ?: continue
             if (block.prefixLen !in 8..32) continue
-            if (IpFilter.isCompletelyExcluded(block)) continue
+            if (IpFilter.isCompletelyExcluded(block, allowCfOfficial)) continue
             uniqueBlocks.add(block)
         }
 
@@ -202,16 +205,17 @@ object SubnetSampler {
         cursorMap: MutableMap<Long, ArrayDeque<Long>>,
         cooldownLongs: Set<Long>,
         sampledLongs: Set<Long>,
-        random: Random
+        random: Random,
+        allowCfOfficial: Boolean
     ): Long? {
         val queue = cursorMap.getOrPut(globalBucketIdx) {
-            buildShuffledHostsForBucket(globalBucketIdx, sources, random)
+            buildShuffledHostsForBucket(globalBucketIdx, sources, random, allowCfOfficial)
         }
         while (queue.isNotEmpty()) {
             val ipLong = queue.removeFirst()
             if (ipLong in cooldownLongs) continue
             if (ipLong in sampledLongs) continue
-            if (!IpFilter.isScannableIp(ipLong)) continue
+            if (!IpFilter.isScannableIp(ipLong, allowCfOfficial)) continue
             return ipLong
         }
         return null
@@ -220,7 +224,8 @@ object SubnetSampler {
     private fun buildShuffledHostsForBucket(
         globalBucketIdx: Long,
         sources: List<BucketSource>,
-        random: Random
+        random: Random,
+        allowCfOfficial: Boolean
     ): ArrayDeque<Long> {
         var remaining = globalBucketIdx
         for (source in sources) {
@@ -230,7 +235,7 @@ object SubnetSampler {
                         val subnetBase = (source.firstSubnet24 + remaining) shl 8
                         // Quick check: if entire /24 is inside excluded CIDR, return empty queue
                         val block24 = CidrBlock(subnetBase, 24)
-                        if (IpFilter.isCompletelyExcluded(block24)) {
+                        if (IpFilter.isCompletelyExcluded(block24, allowCfOfficial)) {
                             ArrayDeque(0)
                         } else {
                             // Pick hosts 1..254 in randomized non-sequential order

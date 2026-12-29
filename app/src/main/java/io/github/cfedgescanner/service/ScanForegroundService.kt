@@ -36,6 +36,7 @@ import io.github.cfedgescanner.model.ScanProgress
 import io.github.cfedgescanner.net.AsnPrefixClient
 import io.github.cfedgescanner.net.EdgeProbeEngine
 import io.github.cfedgescanner.net.IngestClient
+import io.github.cfedgescanner.net.PublicFeedClient
 import io.github.cfedgescanner.net.UploadReport
 import io.github.cfedgescanner.ui.MainActivity
 import kotlinx.coroutines.CancellationException
@@ -78,6 +79,7 @@ class ScanForegroundService : Service() {
     private lateinit var database: ScannerDatabase
     private lateinit var settings: SecureSettingsStore
     private lateinit var asnClient: AsnPrefixClient
+    private lateinit var feedClient: PublicFeedClient
     private val probeEngine = EdgeProbeEngine()
     private val ingestClient = IngestClient()
 
@@ -105,6 +107,7 @@ class ScanForegroundService : Service() {
         database = ScannerDatabase.getInstance(this)
         settings = SecureSettingsStore.getInstance(this)
         asnClient = AsnPrefixClient(database)
+        feedClient = PublicFeedClient(this)
         ensureNotificationChannel()
     }
 
@@ -450,7 +453,8 @@ class ScanForegroundService : Service() {
                                                         val extras = SubnetSampler.sampleDeepDiveInSame24(
                                                             hitIp = ep.ip,
                                                             count = effectiveProfile.deepDivePerHit24,
-                                                            excludedIps = testedIps
+                                                            excludedIps = testedIps,
+                                                            allowCfOfficial = config.includeCfOfficial
                                                         )
                                                         var added = 0
                                                         for (extraIp in extras) {
@@ -585,9 +589,10 @@ class ScanForegroundService : Service() {
     ): List<CandidateEndpoint> {
         val ports = if (profile == ScanProfile.GENTLE) listOf(443) else config.normalPorts
         val maxIps = profile.maxIps
+        val allowCf = config.includeCfOfficial
 
         if (regionId == PresetCatalog.REGION_CUSTOM) {
-            val parsed = IpFilter.parseCustomTargets(config.customRawTargets)
+            val parsed = IpFilter.parseCustomTargets(config.customRawTargets, allowCfOfficial = allowCf)
             val directEndpoints = parsed.endpoints.filter { it.ip !in cooldownIps }
             val allCidrs = LinkedHashSet<String>(parsed.cidrs)
 
@@ -604,7 +609,8 @@ class ScanForegroundService : Service() {
                     SubnetSampler.sampleAcross24(
                         cidrStrings = allCidrs.toList(),
                         maxCount = remainingQuota,
-                        cooldownIps = cooldownIps
+                        cooldownIps = cooldownIps,
+                        allowCfOfficial = allowCf
                     )
                 } else {
                     emptyList()
@@ -613,10 +619,8 @@ class ScanForegroundService : Service() {
                 emptyList()
             }
 
-            val orderedFromCidrs = IpFilter.orderByPortRoundRobin(sampledIps, ports)
+            val orderedFromCidrs = IpFilter.orderByPortRoundRobin(sampledIps, ports, allowCfOfficial = allowCf)
             val merged = LinkedHashMap<String, CandidateEndpoint>()
-            // For GENTLE profile restrict direct endpoints to :443 only if user pasted plain IPs,
-            // while respecting explicit ports in NORMAL mode; still cap total work items safely.
             for (ep in directEndpoints) {
                 val normalized = if (profile == ScanProfile.GENTLE) ep.copy(port = 443) else ep
                 merged.putIfAbsent(normalized.key, normalized)
@@ -628,17 +632,139 @@ class ScanForegroundService : Service() {
         }
 
         val preset = PresetCatalog.findById(regionId)
-        val cidrs = asnClient.getPrefixesForAsns(preset.asns) { done, total, asn ->
-            onStatus(getString(R.string.status_fetching_asn, done, total, asn))
-        }
-        if (cidrs.isEmpty()) return emptyList()
+        val slots = ArrayList<List<CandidateEndpoint>>()
 
-        val sampledIps = SubnetSampler.sampleAcross24(
-            cidrStrings = cidrs,
-            maxCount = maxIps,
-            cooldownIps = cooldownIps
-        )
-        return IpFilter.orderByPortRoundRobin(sampledIps, ports)
+        // Slot 1: Curated active public feeds (~35%)
+        onStatus(getString(R.string.status_fetching_feeds))
+        val feedCandidates = feedClient.getCandidatesForRegion(preset.countryCodes, allowCfOfficial = allowCf)
+        val regionalFeeds = feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
+        val anyFeeds = feedCandidates.filter { it.cc == "ANY" }.shuffled()
+
+        val feedTarget = (maxIps * 35) / 100
+        val feedSlot = ArrayList<CandidateEndpoint>(feedTarget)
+        val feedSeen = HashSet<String>()
+        for (fc in (regionalFeeds + anyFeeds)) {
+            if (fc.ip in cooldownIps) continue
+            val p = if (profile == ScanProfile.GENTLE) 443 else fc.port
+            val ep = CandidateEndpoint(fc.ip, p)
+            if (feedSeen.add(ep.key)) {
+                feedSlot.add(ep)
+                if (feedSlot.size >= feedTarget) break
+            }
+        }
+        if (feedSlot.isNotEmpty()) slots.add(feedSlot)
+
+        // Slot 2: Active /24 neighbor expansion from regional feed hits + curated seed /24s (~35%)
+        val neighborCidrs = LinkedHashSet<String>()
+        for (fc in regionalFeeds) {
+            val parts = fc.ip.split('.')
+            if (parts.size == 4) {
+                neighborCidrs.add("${parts[0]}.${parts[1]}.${parts[2]}.0/24")
+            }
+        }
+        neighborCidrs.addAll(preset.seedCidrs)
+        val neighborTarget = (maxIps * 35) / 100
+        if (neighborCidrs.isNotEmpty() && neighborTarget > 0) {
+            val neighborIps = SubnetSampler.sampleAcross24(
+                cidrStrings = neighborCidrs.toList(),
+                maxCount = neighborTarget,
+                cooldownIps = cooldownIps,
+                allowCfOfficial = allowCf
+            )
+            if (neighborIps.isNotEmpty()) {
+                slots.add(neighborIps.map { CandidateEndpoint(it, 443) })
+            }
+        }
+
+        // Slot 3: High-density IDC/VPS ASNs (~20%)
+        val idcAsns = preset.idcAsns.shuffled().take(4)
+        val idcTarget = (maxIps * 20) / 100
+        if (idcAsns.isNotEmpty() && idcTarget > 0) {
+            val idcCidrs = asnClient.getPrefixesForAsns(idcAsns) { done, total, asn ->
+                onStatus(getString(R.string.status_fetching_asn, done, total, asn))
+            }
+            if (idcCidrs.isNotEmpty()) {
+                val idcIps = SubnetSampler.sampleAcross24(
+                    cidrStrings = idcCidrs,
+                    maxCount = idcTarget,
+                    cooldownIps = cooldownIps,
+                    allowCfOfficial = allowCf
+                )
+                if (idcIps.isNotEmpty()) {
+                    slots.add(idcIps.map { CandidateEndpoint(it, 443) })
+                }
+            }
+        }
+
+        // Slot 4: Residential ISP ASNs exploration (~10%)
+        val resAsns = preset.residentialAsns.shuffled().take(2)
+        val resTarget = (maxIps * 10) / 100
+        if (resAsns.isNotEmpty() && resTarget > 0) {
+            val resCidrs = asnClient.getPrefixesForAsns(resAsns) { done, total, asn ->
+                onStatus(getString(R.string.status_fetching_asn, done, total, asn))
+            }
+            if (resCidrs.isNotEmpty()) {
+                val resIps = SubnetSampler.sampleAcross24(
+                    cidrStrings = resCidrs,
+                    maxCount = resTarget,
+                    cooldownIps = cooldownIps,
+                    allowCfOfficial = allowCf
+                )
+                if (resIps.isNotEmpty()) {
+                    slots.add(resIps.map { CandidateEndpoint(it, 443) })
+                }
+            }
+        }
+
+        // Slot 5 (optional): Official Cloudflare Anycast ranges (local/export only, never uploaded)
+        if (allowCf) {
+            val cfTarget = (maxIps * 25) / 100
+            val cfIps = SubnetSampler.sampleAcross24(
+                cidrStrings = IpFilter.CLOUDFLARE_IPV4_CIDR_STRINGS,
+                maxCount = cfTarget,
+                cooldownIps = cooldownIps,
+                allowCfOfficial = true
+            )
+            if (cfIps.isNotEmpty()) {
+                slots.add(cfIps.map { CandidateEndpoint(it, 443) })
+            }
+        }
+
+        if (slots.isEmpty()) return emptyList()
+
+        // Interleave all slots round-robin so high-hit active nodes & neighbors appear immediately
+        val primaryMerged = LinkedHashMap<String, CandidateEndpoint>()
+        var idx = 0
+        var progressed = true
+        while (primaryMerged.size < maxIps && progressed) {
+            progressed = false
+            for (slot in slots) {
+                if (idx < slot.size) {
+                    progressed = true
+                    val ep = slot[idx]
+                    primaryMerged.putIfAbsent(ep.key, ep)
+                    if (primaryMerged.size >= maxIps) break
+                }
+            }
+            idx++
+        }
+
+        val primaryList = primaryMerged.values.toList()
+        if (profile == ScanProfile.GENTLE || ports.size <= 1) {
+            return primaryList
+        }
+
+        // For NORMAL mode, append alternate ports round-robin after primary pass
+        val finalMerged = LinkedHashMap<String, CandidateEndpoint>()
+        for (ep in primaryList) finalMerged.putIfAbsent(ep.key, ep)
+        val altPorts = ports.filter { it != 443 }
+        for (port in altPorts) {
+            for (ep in primaryList) {
+                val alt = CandidateEndpoint(ep.ip, port, ep.sourceAsn)
+                finalMerged.putIfAbsent(alt.key, alt)
+            }
+        }
+        return finalMerged.values.toList()
     }
 
     private suspend fun runAutoUpload(regionId: String, config: ScanConfig) {

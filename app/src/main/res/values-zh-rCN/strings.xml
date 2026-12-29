@@ -42,6 +42,7 @@
     <string name="status_idle">就绪</string>
     <string name="status_checking_self_ip">正在获取本机公网 IP...</string>
     <string name="status_fetching_asn">正在加载 ASN 网段（%1$d/%2$d · AS%3$d）...</string>
+    <string name="status_fetching_feeds">正在加载公开活跃候选源...</string>
     <string name="status_scanning_region">正在跨 /24 打散扫描 %1$s...</string>
     <string name="status_low_battery_paused">电量低于 20% 且未充电，已自动暂停并保存断点。</string>
     <string name="status_paused_by_user">已手动停止，进度断点已保存。</string>
@@ -84,6 +85,7 @@
     <string name="badge_residential">真家宽</string>
     <string name="badge_broadcast">广播</string>
     <string name="badge_datacenter">机房</string>
+    <string name="badge_cf_official">CF官方</string>
     <string name="badge_self_exit">已拦截假出口</string>
     <string name="badge_ws">WS</string>
     <string name="badge_uploaded">已上传</string>
@@ -119,6 +121,7 @@
     <string name="label_expect_header">响应头包含关键字（可选）</string>
     <string name="hint_expect_header">例如 /login</string>
     <string name="switch_ws_probe">启用 RFC 6455 WebSocket 握手校验</string>
+    <string name="switch_include_cf_official">包含 CF 官方优选段（仅本地自用/导出，不上传队列）</string>
 
     <string name="settings_section_ports">正常档多端口选择</string>
     <string name="settings_ports_hint">443 端口始终首轮优先；温和档仅扫 443 端口。</string>

@@ -36,6 +36,7 @@ var nonPublicCIDRs = []string{
 	"172.16.0.0/12",
 	"192.0.0.0/24",
 	"192.0.2.0/24",
+	"192.88.99.0/24",
 	"192.168.0.0/16",
 	"198.18.0.0/15",
 	"198.51.100.0/24",
@@ -85,8 +86,30 @@ func init() {
 	}
 }
 
-// IsValidPublicIPv4 检查 IPv4 是否属于可探测公网地址（排除非公网、CF 官方段及公共 DNS）。
+// IsCFOfficialIP 判断 IPv4 是否落在 15 个 Cloudflare 官方 Anycast 网段内。
+func IsCFOfficialIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	for _, n := range parsedCFNets {
+		if n.Contains(v4) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidPublicIPv4 检查 IPv4 是否属于可探测公网地址（默认排除非公网、CF 官方段及公共 DNS）。
 func IsValidPublicIPv4(ip net.IP) bool {
+	return IsValidPublicIPv4WithOpt(ip, false)
+}
+
+// IsValidPublicIPv4WithOpt 可选放行 Cloudflare 官方段，始终硬排除非公网与公共 DNS。
+func IsValidPublicIPv4WithOpt(ip net.IP, allowCF bool) bool {
 	if ip == nil {
 		return false
 	}
@@ -99,9 +122,11 @@ func IsValidPublicIPv4(ip net.IP) bool {
 			return false
 		}
 	}
-	for _, n := range parsedCFNets {
-		if n.Contains(v4) {
-			return false
+	if !allowCF {
+		for _, n := range parsedCFNets {
+			if n.Contains(v4) {
+				return false
+			}
 		}
 	}
 	if _, ok := publicDNSSet[v4.String()]; ok {
@@ -110,10 +135,15 @@ func IsValidPublicIPv4(ip net.IP) bool {
 	return true
 }
 
-// IsFilteredIP 判断字符串 IP 是否无效或命中过滤规则。
+// IsFilteredIP 判断字符串 IP 是否无效或命中过滤规则（默认排除 CF 官方段）。
 func IsFilteredIP(ipStr string) bool {
+	return IsFilteredIPWithOpt(ipStr, false)
+}
+
+// IsFilteredIPWithOpt 支持可选放行 CF 官方段。
+func IsFilteredIPWithOpt(ipStr string, allowCF bool) bool {
 	ip := net.ParseIP(strings.TrimSpace(ipStr))
-	return !IsValidPublicIPv4(ip)
+	return !IsValidPublicIPv4WithOpt(ip, allowCF)
 }
 
 func ipToUint32(ip net.IP) uint32 {
@@ -135,8 +165,13 @@ type cidrRange struct {
 	end   uint32
 }
 
-// SampleAcrossSlash24 按 /24 网段打散随机无放回抽样，避免集中在同一小段造成重复或风控。
+// SampleAcrossSlash24 按 /24 网段打散随机无放回抽样（默认排除 CF 官方段）。
 func SampleAcrossSlash24(cidrs []string, maxCount int, exclude map[string]int64, rng *rand.Rand) []string {
+	return SampleAcrossSlash24WithOpt(cidrs, maxCount, exclude, rng, false)
+}
+
+// SampleAcrossSlash24WithOpt 支持可选放行 CF 官方段的跨 /24 随机打散抽样。
+func SampleAcrossSlash24WithOpt(cidrs []string, maxCount int, exclude map[string]int64, rng *rand.Rand, allowCF bool) []string {
 	if maxCount <= 0 || len(cidrs) == 0 {
 		return nil
 	}
@@ -177,7 +212,7 @@ func SampleAcrossSlash24(cidrs []string, maxCount int, exclude map[string]int64,
 				continue
 			}
 			// 检查是否整段被 CF/保留段过滤（采样首尾）。
-			if !IsValidPublicIPv4(v4) && !IsValidPublicIPv4(net.ParseIP(uint32ToIPStr(last))) {
+			if !IsValidPublicIPv4WithOpt(v4, allowCF) && !IsValidPublicIPv4WithOpt(net.ParseIP(uint32ToIPStr(last)), allowCF) {
 				continue
 			}
 			if ones == 24 {
@@ -198,7 +233,7 @@ func SampleAcrossSlash24(cidrs []string, maxCount int, exclude map[string]int64,
 				}
 				seenBucket[bStart] = struct{}{}
 				mid := bStart + 128
-				if !IsValidPublicIPv4(net.ParseIP(uint32ToIPStr(mid))) {
+				if !IsValidPublicIPv4WithOpt(net.ParseIP(uint32ToIPStr(mid)), allowCF) {
 					continue
 				}
 				buckets = append(buckets, cidrRange{start: bStart, end: bStart + 255})
@@ -215,7 +250,7 @@ func SampleAcrossSlash24(cidrs []string, maxCount int, exclude map[string]int64,
 				}
 				seenBucket[bStart] = struct{}{}
 				mid := bStart + 128
-				if !IsValidPublicIPv4(net.ParseIP(uint32ToIPStr(mid))) {
+				if !IsValidPublicIPv4WithOpt(net.ParseIP(uint32ToIPStr(mid)), allowCF) {
 					continue
 				}
 				buckets = append(buckets, cidrRange{start: bStart, end: bStart + 255})
@@ -269,7 +304,7 @@ func SampleAcrossSlash24(cidrs []string, maxCount int, exclude map[string]int64,
 						continue
 					}
 				}
-				if !IsValidPublicIPv4(net.ParseIP(ipStr)) {
+				if !IsValidPublicIPv4WithOpt(net.ParseIP(ipStr), allowCF) {
 					continue
 				}
 				picked[ipStr] = struct{}{}

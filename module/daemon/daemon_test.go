@@ -700,3 +700,54 @@ func TestAndroidRuntimeAndIfaceClassify(t *testing.T) {
 		t.Fatalf("valid resolv.conf must return true")
 	}
 }
+
+func TestFeedsParserAndAllowCF(t *testing.T) {
+	sample := strings.Join([]string{
+		"# comment",
+		"45.77.33.228",
+		"45.192.203.14:8443:JP",
+		"219.76.13.166#HK香港",
+		"3.0.50.69:443#SG1 [tag]",
+		"165.227.26.242:2087#CM | 美国 US | 165.227.26.242:2087",
+		"23.236.77.172:80:US",
+	}, "\n")
+	parsed := ParseFeedLines(sample, "ANY")
+	if len(parsed) != 5 {
+		t.Fatalf("expected 5 parsed feed items (port 80 skipped), got %d: %+v", len(parsed), parsed)
+	}
+	want := []string{
+		"45.77.33.228:443:ANY",
+		"45.192.203.14:8443:JP",
+		"219.76.13.166:443:HK",
+		"3.0.50.69:443:SG",
+		"165.227.26.242:2087:US",
+	}
+	for i, w := range want {
+		got := fmt.Sprintf("%s:%d:%s", parsed[i].IP, parsed[i].Port, parsed[i].CC)
+		if got != w {
+			t.Fatalf("item %d: expected %s, got %s", i, w, got)
+		}
+	}
+
+	cfIP := net.ParseIP("104.16.10.20")
+	if !IsCFOfficialIP(cfIP) {
+		t.Fatalf("expected 104.16.10.20 to be recognized as CF official")
+	}
+	if IsValidPublicIPv4WithOpt(cfIP, false) {
+		t.Fatalf("CF official must be blocked when allowCF=false")
+	}
+	if !IsValidPublicIPv4WithOpt(cfIP, true) {
+		t.Fatalf("CF official must be allowed when allowCF=true")
+	}
+	if IsValidPublicIPv4WithOpt(net.ParseIP("1.1.1.1"), true) {
+		t.Fatalf("public DNS 1.1.1.1 must ALWAYS be blocked even when allowCF=true")
+	}
+	if IsValidPublicIPv4WithOpt(net.ParseIP("192.168.1.1"), true) {
+		t.Fatalf("private IP must ALWAYS be blocked even when allowCF=true")
+	}
+	rng := rand.New(rand.NewSource(42))
+	sampled := SampleAcrossSlash24WithOpt([]string{"104.16.0.0/24"}, 5, nil, rng, true)
+	if len(sampled) != 5 {
+		t.Fatalf("expected 5 CF official samples when allowCF=true, got %d", len(sampled))
+	}
+}

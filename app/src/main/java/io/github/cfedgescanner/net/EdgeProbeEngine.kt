@@ -46,7 +46,30 @@ class EdgeProbeEngine {
      * Resolves local device public IPv4 to detect and block self-exit false positives.
      */
     suspend fun fetchSelfPublicIp(): String? = withContext(Dispatchers.IO) {
-        // Primary: api.ipify.org
+        // Primary: my.ippure.com/v1/info (fast and reachable on mainland networks)
+        val ippureRaw = httpGetSimple("https://my.ippure.com/v1/info").orEmpty()
+        if (ippureRaw.isNotBlank()) {
+            val info = ProbeParser.parseIppureInfo(ippureRaw, null)
+            val ip = info?.exitIp?.trim().orEmpty()
+            val ipLong = IpFilter.parseIpv4ToLong(ip)
+            if (ipLong != null && !IpFilter.isNonPublic(ipLong)) {
+                return@withContext ip
+            }
+        }
+
+        // Secondary: speed.cloudflare.com/cdn-cgi/trace
+        val cfTrace = httpGetSimple("https://speed.cloudflare.com/cdn-cgi/trace").orEmpty()
+        for (line in cfTrace.lineSequence()) {
+            if (line.startsWith("ip=")) {
+                val candidate = line.substring(3).trim()
+                val ipLong = IpFilter.parseIpv4ToLong(candidate)
+                if (ipLong != null && !IpFilter.isNonPublic(ipLong)) {
+                    return@withContext candidate
+                }
+            }
+        }
+
+        // Fallback: api.ipify.org
         val primary = httpGetSimple("https://api.ipify.org")?.trim()
         if (primary != null && IpFilter.isValidIpv4(primary)) {
             val ipLong = IpFilter.parseIpv4ToLong(primary)

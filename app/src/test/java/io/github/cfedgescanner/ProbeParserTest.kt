@@ -5,6 +5,7 @@ import io.github.cfedgescanner.core.ProbeParser
 import io.github.cfedgescanner.model.HitResult
 import io.github.cfedgescanner.net.AsnPrefixClient
 import io.github.cfedgescanner.net.IngestClient
+import io.github.cfedgescanner.net.PublicFeedClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -128,23 +129,27 @@ class ProbeParserTest {
 
         val all = listOf(selfExitFake, datacenterClean, broadcastRes, trueResHighRisk, trueResLowRisk, port80Hit)
 
-        // Sort order: true residential (low risk -> high risk) -> broadcast -> datacenter -> selfExit last
+        // Sort order: true residential -> datacenter direct -> broadcast -> selfExit last
         val sorted = ProbeParser.sortHits(all)
         assertEquals(
             listOf(
                 "118.200.1.6:80",
                 "118.200.1.1:443",
                 "118.200.1.2:443",
-                "118.200.1.3:443",
                 "118.200.1.4:443",
+                "118.200.1.3:443",
                 "118.200.1.5:443"
             ),
             sorted.map { it.endpoint }
         )
 
-        // Upload filter: always excludes port 80 and selfExit
-        val cleanOnly = ProbeParser.filterHitsForUpload(all, onlyClean = true, onlyResidential = false)
-        assertEquals(listOf("118.200.1.1:443", "118.200.1.3:443", "118.200.1.4:443"), cleanOnly.map { it.endpoint })
+        // Upload filter: always excludes port 80, selfExit, and CF official IPs
+        val cfHit = makeHit("104.16.10.20", 443, tlsMs = 20, fraud = 0, res = false, bcast = false, cc = "US")
+        assertTrue(cfHit.isCfOfficial)
+        val withCf = all + cfHit
+        val cleanOnly = ProbeParser.filterHitsForUpload(withCf, onlyClean = true, onlyResidential = false)
+        assertEquals(listOf("118.200.1.1:443", "118.200.1.4:443", "118.200.1.3:443"), cleanOnly.map { it.endpoint })
+        assertTrue(ProbeParser.formatDetailedLine(cfHit).contains("_CF_"))
 
         val cleanTrueRes = ProbeParser.filterHitsForUpload(all, onlyClean = true, onlyResidential = true)
         assertEquals(listOf("118.200.1.1:443"), cleanTrueRes.map { it.endpoint })
@@ -235,6 +240,26 @@ class ProbeParserTest {
 
         val ripeJson = """{"data":{"prefixes":[{"prefix":"118.200.0.0/16"},{"prefix":"2001:db8::/32"},{"prefix":"104.16.0.0/13"}]}}"""
         assertEquals(listOf("118.200.0.0/16"), AsnPrefixClient.parseRipeStatPrefixes(ripeJson))
+    }
+
+    @Test
+    fun parsesMultiplePublicFeedFormats() {
+        val sample = """
+            # comment
+            45.77.33.228
+            45.192.203.14:8443:JP
+            219.76.13.166#HK香港
+            3.0.50.69:443#SG1 [tag]
+            165.227.26.242:2087#CM | 美国 US | 165.227.26.242:2087
+            23.236.77.172:80:US
+        """.trimIndent()
+        val parsed = PublicFeedClient.parseFeedLines(sample, defaultCc = "ANY")
+        assertEquals(5, parsed.size)
+        assertEquals("45.77.33.228:443:ANY", "${parsed[0].ip}:${parsed[0].port}:${parsed[0].cc}")
+        assertEquals("45.192.203.14:8443:JP", "${parsed[1].ip}:${parsed[1].port}:${parsed[1].cc}")
+        assertEquals("219.76.13.166:443:HK", "${parsed[2].ip}:${parsed[2].port}:${parsed[2].cc}")
+        assertEquals("3.0.50.69:443:SG", "${parsed[3].ip}:${parsed[3].port}:${parsed[3].cc}")
+        assertEquals("165.227.26.242:2087:US", "${parsed[4].ip}:${parsed[4].port}:${parsed[4].cc}")
     }
 
     private fun makeHit(

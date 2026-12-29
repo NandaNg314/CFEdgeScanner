@@ -68,6 +68,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.etExpectStatus.setText(settings.getExpectStatus().toString())
         binding.etExpectHeader.setText(settings.getExpectHeader())
         binding.switchWsProbe.isChecked = settings.isWsProbeEnabled()
+        binding.switchIncludeCfOfficial.isChecked = settings.isIncludeCfOfficial()
 
         val ports = settings.getNormalPorts().toSet()
         binding.chipPort443.isChecked = true
@@ -184,6 +185,7 @@ class SettingsActivity : AppCompatActivity() {
         settings.setExpectStatus(status)
         settings.setExpectHeader(binding.etExpectHeader.text?.toString().orEmpty())
         settings.setWsProbeEnabled(binding.switchWsProbe.isChecked)
+        settings.setIncludeCfOfficial(binding.switchIncludeCfOfficial.isChecked)
 
         val selectedPorts = ArrayList<Int>(4).apply {
             add(443)
@@ -230,6 +232,7 @@ class SettingsActivity : AppCompatActivity() {
                 parsed.probePath?.let { binding.etProbePath.setText(it) }
                 parsed.expectStatus?.let { binding.etExpectStatus.setText(it.toString()) }
                 parsed.expectHeader?.let { binding.etExpectHeader.setText(it) }
+                parsed.includeCfOfficial?.let { binding.switchIncludeCfOfficial.isChecked = it }
 
                 if (!credSaved) {
                     showSnack(getString(R.string.toast_keystore_save_failed))

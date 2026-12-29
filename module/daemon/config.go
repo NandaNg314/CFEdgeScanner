@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	DaemonVersion  = "1.0.0"
+	DaemonVersion  = "1.1.0"
 	DefaultDataDir = "/data/adb/cfedge_scanner"
 	ModuleDirPath  = "/data/adb/modules/cfedge_scanner"
 )
@@ -30,15 +30,64 @@ var CoreRegions = map[string]bool{
 	"US": true,
 }
 
-// RegionPresets 与 Android App 端保持严格一致的 7 大地区 ASN 列表。
-var RegionPresets = map[string][]int{
+// RegionIDCAsns 高密度精品机房 / VPS / 专线 ASN 列表（主力产出正常节点）。
+var RegionIDCAsns = map[string][]int{
+	"SG": {215859, 7473, 149440, 212336, 132203, 45102, 31898, 20473, 14061},
+	"HK": {149440, 139659, 979, 212336, 55933, 209554, 61112, 42960},
+	"JP": {212336, 51847, 9370, 3258, 205548, 142433, 61112},
+	"US": {906, 1054, 25820, 979, 149440, 20473},
+	"KR": {132203, 20473, 31898},
+	"TW": {212336, 38136, 142433, 54801, 131642},
+	"EU": {24940, 16276, 149440, 20473, 14061, 51167},
+}
+
+// RegionResAsns 家宽 ISP ASN 列表（保留小比例探索真家宽）。
+var RegionResAsns = map[string][]int{
 	"SG": {3758, 4657, 55430, 4773, 17547, 9506, 18106},
 	"HK": {4760, 9269, 9304, 4515},
-	"JP": {4713, 17676, 2516, 17511, 2527},
+	"JP": {2527, 17511, 4713, 17676, 2516},
 	"US": {7018, 7922, 22773, 20115, 701},
 	"KR": {4766, 9318, 3786},
 	"TW": {3462, 9924, 4780},
 	"EU": {3320, 1136, 5089, 12322},
+}
+
+// RegionSeedCIDRs 公开常见高密度 /24 引导段，用于同段邻居扩散。
+var RegionSeedCIDRs = map[string][]string{
+	"SG": {"8.219.185.0/24", "45.77.33.0/24", "43.134.62.0/24", "5.223.93.0/24"},
+	"HK": {"42.200.230.0/24", "42.200.173.0/24", "219.76.13.0/24", "119.236.162.0/24"},
+	"JP": {"45.192.203.0/24", "61.124.15.0/24"},
+	"US": {"23.236.77.0/24", "143.203.80.0/24", "186.241.105.0/24"},
+	"KR": {"136.0.246.0/24"},
+	"TW": {"165.154.194.0/24"},
+	"EU": {},
+}
+
+// RegionCountryCodes 地区到公开源 ISO 国码集合映射。
+var RegionCountryCodes = map[string]map[string]bool{
+	"SG": {"SG": true},
+	"HK": {"HK": true},
+	"JP": {"JP": true},
+	"US": {"US": true},
+	"KR": {"KR": true},
+	"TW": {"TW": true},
+	"EU": {
+		"DE": true, "NL": true, "GB": true, "FR": true, "CH": true,
+		"AT": true, "SE": true, "FI": true, "NO": true, "DK": true,
+		"PL": true, "IT": true, "ES": true, "IE": true, "BE": true,
+		"CZ": true, "RO": true, "LV": true, "LT": true, "EE": true,
+	},
+}
+
+// RegionPresets 合并后的 7 大地区 ASN 列表（兼容外部校验与地区合法性检查）。
+var RegionPresets = map[string][]int{
+	"SG": {215859, 7473, 149440, 212336, 132203, 45102, 31898, 20473, 14061, 3758, 4657, 55430, 4773, 17547, 9506, 18106},
+	"HK": {149440, 139659, 979, 212336, 55933, 209554, 61112, 42960, 4760, 9269, 9304, 4515},
+	"JP": {212336, 51847, 9370, 3258, 205548, 142433, 61112, 2527, 17511, 4713, 17676, 2516},
+	"US": {906, 1054, 25820, 979, 149440, 20473, 7018, 7922, 22773, 20115, 701},
+	"KR": {132203, 20473, 31898, 4766, 9318, 3786},
+	"TW": {212336, 38136, 142433, 54801, 131642, 3462, 9924, 4780},
+	"EU": {24940, 16276, 149440, 20473, 14061, 51167, 3320, 1136, 5089, 12322},
 }
 
 // Config 存储守护进程的持久化配置。
@@ -59,6 +108,7 @@ type Config struct {
 	WsPath                 string   `json:"ws_path"`
 	MaxFraudScore          int      `json:"max_fraud_score"`
 	OnlyResidential        bool     `json:"only_residential"`
+	IncludeCFOfficial      bool     `json:"include_cf_official"`
 	WorkerURL              string   `json:"worker_url"`
 	Port                   int      `json:"port"`
 	BatchUploadCount       int      `json:"batch_upload_count"`
@@ -79,6 +129,7 @@ type DataPaths struct {
 	ExportExtra   string
 	PendingUpload string
 	ASNCache      string
+	FeedsCache    string
 	CustomTargets string
 	DaemonLock    string
 	OnceLock      string
@@ -98,6 +149,7 @@ func NewDataPaths(dir string) DataPaths {
 		ExportExtra:   filepath.Join(dir, "export_extra.txt"),
 		PendingUpload: filepath.Join(dir, "pending_upload.txt"),
 		ASNCache:      filepath.Join(dir, "asn_cache.json"),
+		FeedsCache:    filepath.Join(dir, "public_feeds_cache.json"),
 		CustomTargets: filepath.Join(dir, "custom_targets.txt"),
 		DaemonLock:    filepath.Join(dir, "daemon.lock"),
 		OnceLock:      filepath.Join(dir, "once.lock"),
@@ -124,6 +176,7 @@ func DefaultConfig() Config {
 		WsPath:                 "/",
 		MaxFraudScore:          60,
 		OnlyResidential:        false,
+		IncludeCFOfficial:      false,
 		WorkerURL:              "",
 		Port:                   443,
 		BatchUploadCount:       5,

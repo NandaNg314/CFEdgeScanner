@@ -5,7 +5,6 @@
 **极简轻量的安卓 Cloudflare 边缘节点初筛套件**
 原生 Kotlin App · 零 WakeLock 静默 Root 模块 · Cloudflare Worker 队列中转
 
-[![Build OSS](https://github.com/NandaNg314/CFEdgeScanner/actions/workflows/build.yml/badge.svg)](https://github.com/NandaNg314/CFEdgeScanner/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![Root](https://img.shields.io/badge/Root-KernelSU%20%7C%20SukiSU%20%7C%20APatch%20%7C%20Magisk-0071E3)
@@ -19,12 +18,12 @@
 
 </div>
 
-## 下载（v1.0.0）
+## 下载（v1.1.0）
 
 | 文件 | 说明 |
 |---|---|
-| `CFEdgeScanner-oss-v1.0.0.apk` | 原生安卓 App（约 2.1 MB，Android 8.0+，纯净通用默认配置） |
-| `CFEdgeScanner-Module-oss-v1.0.0.zip` | 后台静默零 WakeLock Root 模块（`arm64` / `amd64`，兼容 KernelSU / SukiSU / APatch / Magisk） |
+| `CFEdgeScanner-oss-v1.1.0.apk` | 原生安卓 App（约 2.1 MB，Android 8.0+，纯净通用默认配置） |
+| `CFEdgeScanner-Module-oss-v1.1.0.zip` | 后台静默零 WakeLock Root 模块（`arm64` / `amd64`，兼容 KernelSU / SukiSU / APatch / Magisk） |
 | `SHA256SUMS.txt` | 全部发布资产的 SHA-256 校验值 |
 
 前往 [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest) 下载最新版本。
@@ -62,6 +61,8 @@
 
 ## 核心特性
 
+- **三合一高命中初筛引擎（v1.1.0）**：融合公开活跃反代源（经 HTTPS jsDelivr CDN 拉取，App 缓存 12h / 模块缓存 24h 且蜂窝下跳过大源）、活跃 `/24` 同段邻居扩散、高密度精品机房/VPS ASN 与小比例家宽 ISP 探索，交错混排，兼顾极低流量与快速出命中。
+- **可选 CF 官方优选段（仅本地/导出）**：默认关闭以保持第三方反代队列纯净；在设置 / WebUI 开启后可一并扫描 Cloudflare 官方 15 个 Anycast 段供本地查看与复制导出，**上传 Worker 队列时无条件排除**。
 - **极致轻量原生构建**：纯 Kotlin + 原生 XML View + Material 3（零 Jetpack Compose 依赖负担），Release 开启 R8 混淆与资源裁剪，包体仅约 1.5–3 MB。
 - **零测速低流量探测**：快速 TCP 探活 + 极轻 TLS/HTTP 校验（支持 `GENERIC_TRACE` 校验 `h=` 防 Host 改写，或 `CUSTOM_HTTP` 自定义状态码与响应头关键字校验）+ 可选 RFC 6455 WebSocket 握手校验。
 - **跨 `/24` 防顺序扫描打散**：大网段虚拟按 `/24` 分桶不爆内存，跨不同 `/24` 随机抽样随机主机位，杜绝连续顺序扫描特征；内置 30 天 SQLite 冷却去重与 35 天自动清理。
@@ -129,8 +130,8 @@
   python module/build_module.py
   ```
   产物：
-  - `module/dist/CFEdgeScanner-Module-oss-v1.0.0.zip`
-  - `module/dist/CFEdgeScanner-Module-personal-v1.0.0.zip`
+  - `module/dist/CFEdgeScanner-Module-oss-v1.1.0.zip`
+  - `module/dist/CFEdgeScanner-Module-personal-v1.1.0.zip`
 
 ## Worker 与消费端对接指南
 

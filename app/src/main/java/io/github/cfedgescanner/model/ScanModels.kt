@@ -74,7 +74,8 @@ data class ScanConfig(
     val onlyCleanUpload: Boolean,
     val onlyResidentialUpload: Boolean,
     val autoUploadOnFinish: Boolean,
-    val languageTag: String
+    val languageTag: String,
+    val includeCfOfficial: Boolean = false
 )
 
 data class CandidateEndpoint(
@@ -104,6 +105,7 @@ data class HitResult(
 ) {
     val endpoint: String get() = "$ip:$port"
     val isTrueResidential: Boolean get() = isResidential && !isBroadcast
+    val isCfOfficial: Boolean get() = io.github.cfedgescanner.core.IpFilter.isCloudflareOfficial(ip)
 }
 
 data class ScanProgress(
@@ -148,7 +150,8 @@ data class ImportConfigResult(
     val sniHost: String?,
     val probePath: String?,
     val expectStatus: Int?,
-    val expectHeader: String?
+    val expectHeader: String?,
+    val includeCfOfficial: Boolean? = null
 )
 
 data class CheckpointState(

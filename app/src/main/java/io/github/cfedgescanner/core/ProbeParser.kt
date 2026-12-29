@@ -337,8 +337,11 @@ object ProbeParser {
         val probePath = rawProbePath?.let { if (it.startsWith("/")) it else "/$it" }
         val expectStatus = obj.intOrNull("expectStatus", "expect_status", "status")?.takeIf { it in 100..599 }
         val expectHeader = obj.stringOrNull("expectHeader", "expect_header", "header")
+        val includeCfOfficial = obj.booleanOrNull("includeCfOfficial", "include_cf_official")
 
-        if (workerUrl == null && token == null && sniHost == null && probePath == null && expectStatus == null && expectHeader == null) {
+        if (workerUrl == null && token == null && sniHost == null && probePath == null &&
+            expectStatus == null && expectHeader == null && includeCfOfficial == null
+        ) {
             return null
         }
 
@@ -355,7 +358,8 @@ object ProbeParser {
             sniHost = sniHost,
             probePath = probePath,
             expectStatus = expectStatus,
-            expectHeader = expectHeader?.trim()
+            expectHeader = expectHeader?.trim(),
+            includeCfOfficial = includeCfOfficial
         )
     }
 
@@ -372,9 +376,10 @@ object ProbeParser {
                 { if (it.isSelfExit) 1 else 0 },
                 {
                     when {
-                        it.isTrueResidential -> 0
-                        it.isResidential -> 1
-                        else -> 2
+                        it.isTrueResidential && !it.isCfOfficial -> 0
+                        !it.isCfOfficial && !it.isResidential -> 1
+                        !it.isCfOfficial && it.isResidential -> 2
+                        else -> 3
                     }
                 },
                 { if (it.fraudScore in 0..100) it.fraudScore else 101 },
@@ -386,7 +391,7 @@ object ProbeParser {
 
     /**
      * Filters hits eligible for Worker upload:
-     * - ALWAYS blocks port 80 and self-exit false positives (isSelfExit == true)
+     * - ALWAYS blocks port 80, self-exit false positives, and official Cloudflare Anycast IPs
      * - Optional clean filter: fraudScore in 0..60
      * - Optional true-residential filter: isResidential && !isBroadcast
      */
@@ -398,6 +403,7 @@ object ProbeParser {
         return sortHits(hits).filter { hit ->
             if (hit.port == 80) return@filter false
             if (hit.isSelfExit) return@filter false
+            if (hit.isCfOfficial) return@filter false
             if (onlyClean && hit.fraudScore !in 0..60) return@filter false
             if (onlyResidential && !hit.isTrueResidential) return@filter false
             true
@@ -424,6 +430,7 @@ object ProbeParser {
         val cc = hit.realCountry.trim().uppercase().ifEmpty { hit.colo.ifEmpty { "XX" } }
         val kind = when {
             hit.isSelfExit -> "SELF"
+            hit.isCfOfficial -> "CF"
             hit.isTrueResidential -> "RES"
             hit.isResidential -> "BCAST"
             else -> "DC"

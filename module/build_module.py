@@ -37,7 +37,7 @@ def find_bash() -> Path:
     found = shutil.which("bash")
     return Path(found) if found else Path("/bin/bash")
 
-VERSION = "v1.0.0"
+VERSION = "v1.1.0"
 OSS_ZIP = DIST_DIR / f"CFEdgeScanner-Module-oss-{VERSION}.zip"
 PERSONAL_ZIP = DIST_DIR / f"CFEdgeScanner-Module-personal-{VERSION}.zip"
 
@@ -117,6 +117,7 @@ def build_base_config() -> dict[str, object]:
         "ws_path": "/",
         "max_fraud_score": 60,
         "only_residential": False,
+        "include_cf_official": False,
         "worker_url": "",
         "port": 443,
         "batch_upload_count": 5,
@@ -372,7 +373,7 @@ def step_local_cli_smoke_test() -> None:
         st = json.loads(st_raw)
         if not st.get("token_configured") or st.get("token_len") != len(dummy_token):
             raise RuntimeError(f"Unexpected token metadata in --status: {st.get('token_configured')} / {st.get('token_len')}")
-        if st.get("version") != "1.0.0":
+        if st.get("version") != "1.1.0":
             raise RuntimeError(f"Unexpected version: {st.get('version')}")
         if st.get("probing") is not False:
             raise RuntimeError(f"Expected probing=False in idle smoke test, got {st.get('probing')!r}")

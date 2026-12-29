@@ -149,31 +149,42 @@ object IpFilter {
 
     fun isCloudflareOfficial(ipLong: Long): Boolean = CLOUDFLARE_CIDRS.any { it.contains(ipLong) }
 
+    fun isCloudflareOfficial(ip: String): Boolean {
+        val v = parseIpv4ToLong(ip) ?: return false
+        return isCloudflareOfficial(v)
+    }
+
     fun isPublicDns(ipLong: Long): Boolean = ipLong in PUBLIC_DNS_LONGS
 
     /**
-     * Returns true iff IP is a valid scannable public non-Cloudflare non-DNS IPv4 address.
+     * Returns true iff IP is a valid scannable public IPv4 address.
+     * Non-public ranges and public DNS resolvers are ALWAYS excluded.
+     * Cloudflare official Anycast ranges are excluded unless [allowCfOfficial] is true.
      */
-    fun isScannableIp(ipLong: Long): Boolean {
+    fun isScannableIp(ipLong: Long, allowCfOfficial: Boolean = false): Boolean {
         if (isNonPublic(ipLong)) return false
-        if (isCloudflareOfficial(ipLong)) return false
+        if (!allowCfOfficial && isCloudflareOfficial(ipLong)) return false
         if (isPublicDns(ipLong)) return false
         return true
     }
 
-    fun isScannableIp(ip: String): Boolean {
+    fun isScannableIp(ip: String, allowCfOfficial: Boolean = false): Boolean {
         val v = parseIpv4ToLong(ip) ?: return false
-        return isScannableIp(v)
+        return isScannableIp(v, allowCfOfficial)
     }
 
     /**
-     * Checks whether a whole CIDR is completely excluded (completely inside non-public or Cloudflare ranges).
+     * Checks whether a whole CIDR is completely excluded (inside non-public ranges, or inside
+     * Cloudflare official ranges when [allowCfOfficial] is false).
      */
-    fun isCompletelyExcluded(block: CidrBlock): Boolean {
+    fun isCompletelyExcluded(block: CidrBlock, allowCfOfficial: Boolean = false): Boolean {
         val inNonPublic = NON_PUBLIC_CIDRS.any { it.prefixLen <= block.prefixLen && it.contains(block.network) }
         if (inNonPublic) return true
-        val inCf = CLOUDFLARE_CIDRS.any { it.prefixLen <= block.prefixLen && it.contains(block.network) }
-        return inCf
+        if (!allowCfOfficial) {
+            val inCf = CLOUDFLARE_CIDRS.any { it.prefixLen <= block.prefixLen && it.contains(block.network) }
+            if (inCf) return true
+        }
+        return false
     }
 
     /**
@@ -182,7 +193,11 @@ object IpFilter {
      * - CIDR: 118.200.0.0/16
      * - IP:port or IP: 1.2.3.4:8443#remark or CSV row "1.2.3.4,443,SG"
      */
-    fun parseCustomTargets(raw: String, defaultPort: Int = 443): ParsedCustomTargets {
+    fun parseCustomTargets(
+        raw: String,
+        defaultPort: Int = 443,
+        allowCfOfficial: Boolean = false
+    ): ParsedCustomTargets {
         val asns = LinkedHashSet<Int>()
         val cidrs = LinkedHashSet<String>()
         val endpoints = LinkedHashMap<String, CandidateEndpoint>()
@@ -206,7 +221,7 @@ object IpFilter {
                     if (parseIpv4ToLong(firstCol) != null) {
                         val parsedPort = csvCols.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 }
                             ?: safeDefaultPort
-                        if (isScannableIp(firstCol)) {
+                        if (isScannableIp(firstCol, allowCfOfficial)) {
                             val ep = CandidateEndpoint(firstCol, parsedPort)
                             endpoints.putIfAbsent(ep.key, ep)
                         }
@@ -234,7 +249,7 @@ object IpFilter {
                 // 2) CIDR x.x.x.x/len
                 if (token.contains('/')) {
                     val block = parseCidr(token)
-                    if (block != null && block.prefixLen in 8..32 && !isCompletelyExcluded(block)) {
+                    if (block != null && block.prefixLen in 8..32 && !isCompletelyExcluded(block, allowCfOfficial)) {
                         cidrs.add(block.toCanonicalString())
                     }
                     continue
@@ -245,7 +260,7 @@ object IpFilter {
                 if (colon > 0 && token.indexOf(':', colon + 1) == -1) {
                     val ipPart = token.substring(0, colon)
                     val portPart = token.substring(colon + 1).toIntOrNull()
-                    if (portPart != null && portPart in 1..65535 && isScannableIp(ipPart)) {
+                    if (portPart != null && portPart in 1..65535 && isScannableIp(ipPart, allowCfOfficial)) {
                         val ep = CandidateEndpoint(ipPart, portPart)
                         endpoints.putIfAbsent(ep.key, ep)
                     }
@@ -254,7 +269,7 @@ object IpFilter {
 
                 // 4) Plain IPv4
                 if (parseIpv4ToLong(token) != null) {
-                    if (isScannableIp(token)) {
+                    if (isScannableIp(token, allowCfOfficial)) {
                         val ep = CandidateEndpoint(token, safeDefaultPort)
                         endpoints.putIfAbsent(ep.key, ep)
                     }
@@ -281,7 +296,11 @@ object IpFilter {
      * when present. Avoids hammering the same IP on multiple ports back-to-back.
      * 按端口轮扫排序（:443 始终首轮优先），避免短时间对同一 IP 连续撞击多端口。
      */
-    fun orderByPortRoundRobin(ips: List<String>, ports: List<Int>): List<CandidateEndpoint> {
+    fun orderByPortRoundRobin(
+        ips: List<String>,
+        ports: List<Int>,
+        allowCfOfficial: Boolean = false
+    ): List<CandidateEndpoint> {
         if (ips.isEmpty()) return emptyList()
         val distinctValidPorts = ports
             .filter { it in 1..65535 }
@@ -293,7 +312,7 @@ object IpFilter {
 
         val uniqueIps = LinkedHashSet<String>(ips.size)
         for (ip in ips) {
-            if (isScannableIp(ip)) {
+            if (isScannableIp(ip, allowCfOfficial)) {
                 uniqueIps.add(ip)
             }
         }

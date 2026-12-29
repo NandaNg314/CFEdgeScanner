@@ -23,7 +23,7 @@ fi
 STATUS_JSON=$("$DAEMON" --data-dir "$DATA_DIR" --status 2>/dev/null)
 
 echo "========================================"
-echo " CFEdge Scanner Daemon (v1.0.0)"
+echo " CFEdge Scanner Daemon (v1.1.0)"
 echo "========================================"
 
 if command -v awk >/dev/null 2>&1; then

@@ -42,6 +42,7 @@
     <string name="status_idle">Ready</string>
     <string name="status_checking_self_ip">Detecting device public IP...</string>
     <string name="status_fetching_asn">Loading ASN prefixes (%1$d/%2$d · AS%3$d)...</string>
+    <string name="status_fetching_feeds">Loading active edge candidate feeds...</string>
     <string name="status_scanning_region">Scanning %1$s across /24 subnets...</string>
     <string name="status_low_battery_paused">Paused: battery below 20% (unplugged). Checkpoint saved.</string>
     <string name="status_paused_by_user">Paused by user. Checkpoint saved.</string>
@@ -84,6 +85,7 @@
     <string name="badge_residential">Residential</string>
     <string name="badge_broadcast">Broadcast</string>
     <string name="badge_datacenter">Datacenter</string>
+    <string name="badge_cf_official">CF Official</string>
     <string name="badge_self_exit">Self-exit blocked</string>
     <string name="badge_ws">WS</string>
     <string name="badge_uploaded">Synced</string>
@@ -119,6 +121,7 @@
     <string name="label_expect_header">Header Contains (optional)</string>
     <string name="hint_expect_header">e.g. /login</string>
     <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade</string>
+    <string name="switch_include_cf_official">Include CF official ranges (local/export only, skipped on upload)</string>
 
     <string name="settings_section_ports">Normal Profile Ports</string>
     <string name="settings_ports_hint">Port 443 is always prioritized first; Gentle profile only uses 443.</string>

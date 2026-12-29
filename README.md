@@ -5,7 +5,6 @@
 **Lightweight Cloudflare edge node pre-screener for Android**
 Native Kotlin App · Zero-WakeLock Root Module · Cloudflare Worker Ingest Queue
 
-[![Build OSS](https://github.com/NandaNg314/CFEdgeScanner/actions/workflows/build.yml/badge.svg)](https://github.com/NandaNg314/CFEdgeScanner/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![Root](https://img.shields.io/badge/Root-KernelSU%20%7C%20SukiSU%20%7C%20APatch%20%7C%20Magisk-0071E3)
@@ -19,12 +18,12 @@ Native Kotlin App · Zero-WakeLock Root Module · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.0.0)
+## Download (v1.1.0)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.0.0.apk` | Native Android app (~2.1 MB, Android 8.0+, generic open-source defaults) |
-| `CFEdgeScanner-Module-oss-v1.0.0.zip` | Silent zero-WakeLock Root module (`arm64` / `amd64`, KernelSU / SukiSU / APatch / Magisk) |
+| `CFEdgeScanner-oss-v1.1.0.apk` | Native Android app (~2.1 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-Module-oss-v1.1.0.zip` | Silent zero-WakeLock Root module (`arm64` / `amd64`, KernelSU / SukiSU / APatch / Magisk) |
 | `SHA256SUMS.txt` | SHA-256 checksums for all release artifacts |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -62,6 +61,8 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
+- **Hybrid High-Hit Candidate Engine (v1.1.0)**: Combines curated active public ProxyIP feeds (cached 12h/24h via HTTPS jsDelivr CDN, skipping large feeds on cellular), active `/24` neighbor expansion, high-density IDC/VPS ASNs, and small-ratio residential ISP exploration — interleaved so real hits surface within seconds while staying lightweight.
+- **Optional CF Official Ranges (Local/Export Only)**: Disabled by default to keep third-party ProxyIP queues clean. When toggled on in Settings / WebUI, Cloudflare official Anycast ranges are scanned for local display and export, and **unconditionally excluded from Worker `/ingest` uploads**.
 - **Minimal Native Footprint**: Pure Kotlin + XML ViewBinding + Material 3 (no Jetpack Compose overhead), R8 minified & resource-shrunk release APKs (~1.5–3 MB).
 - **Zero Speed-Test Design**: Lightweight TCP connectivity + minimal TLS/HTTP verification (`GENERIC_TRACE` with `h=` host rewrite protection or `CUSTOM_HTTP` status/header match) + optional RFC 6455 WebSocket upgrade verification.
 - **Cross-/24 Anti-Sequential Sampling**: Virtually buckets large ASN prefixes by `/24` without memory spikes, shuffles across distinct `/24` blocks, and picks randomized host octets with 30-day SQLite cooldown deduplication.
@@ -129,8 +130,8 @@ For rooted Android devices (**KernelSU / SukiSU / APatch / Magisk**), a standalo
   python module/build_module.py
   ```
   Outputs:
-  - `module/dist/CFEdgeScanner-Module-oss-v1.0.0.zip`
-  - `module/dist/CFEdgeScanner-Module-personal-v1.0.0.zip`
+  - `module/dist/CFEdgeScanner-Module-oss-v1.1.0.zip`
+  - `module/dist/CFEdgeScanner-Module-personal-v1.1.0.zip`
 
 ## Worker & Consumer Integration
 

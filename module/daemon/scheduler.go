@@ -240,12 +240,14 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 
 	dialer := NewCountingDialer(meter, TCPProbeTimeout)
 	asnClient := NewASNClient(paths.ASNCache, dialer)
+	feedClient := NewFeedClient(paths.FeedsCache, dialer)
 
-	// 汇总自定义目标与当前轮转地区 ASN 前缀。
+	// 汇总自定义目标 + 三合一高命中池（公开活跃源 + 活跃 /24 邻居扩散 + 高密度机房 ASN + 家宽探索 ASN + 可选 CF 官方段）。
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	custom := LoadCustomTargets(paths.CustomTargets)
-	candidates := make([]string, 0, plan.MaxIPs)
-	candPort := make(map[string]int, len(custom.IPs))
+	candPort := make(map[string]int, len(custom.IPs)+64)
+	slots := make([][]string, 0, 5)
+	customSlot := make([]string, 0, len(custom.IPs))
 
 	for _, rawIP := range custom.IPs {
 		host := rawIP
@@ -256,49 +258,177 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 				port = p
 			}
 		}
-		if IsFilteredIP(host) {
+		if IsFilteredIPWithOpt(host, cfg.IncludeCFOfficial) {
 			continue
 		}
 		if _, cool := seenActive[host]; cool {
 			continue
 		}
 		candPort[host] = port
-		candidates = append(candidates, host)
-		if len(candidates) >= plan.MaxIPs {
+		customSlot = append(customSlot, host)
+		if len(customSlot) >= plan.MaxIPs {
 			break
 		}
 	}
+	if len(customSlot) > 0 {
+		slots = append(slots, customSlot)
+	}
 
-	var cidrs []string
-	cidrs = append(cidrs, custom.CIDRs...)
-	targetASNs := append([]int{}, custom.ASNs...)
-	if asns, ok := RegionPresets[region]; ok {
-		targetASNs = append(targetASNs, asns...)
+	// 槽 1：公开活跃反代直连候选（~35%，24h 缓存零开销，蜂窝跳过 410KB 大源）。
+	ccSet := RegionCountryCodes[region]
+	feedCands := feedClient.GetCandidatesForRegion(ctx, ccSet, env.Network == "cellular", cfg.IncludeCFOfficial)
+	regionalFeeds := make([]FeedCandidate, 0, len(feedCands))
+	anyFeeds := make([]FeedCandidate, 0, len(feedCands))
+	for _, fc := range feedCands {
+		if len(ccSet) > 0 && ccSet[fc.CC] {
+			regionalFeeds = append(regionalFeeds, fc)
+		} else {
+			anyFeeds = append(anyFeeds, fc)
+		}
 	}
-	// 每轮随机挑最多 3 个 ASN 刷新/抽取，进一步控制元数据请求流量。
-	rng.Shuffle(len(targetASNs), func(i, j int) {
-		targetASNs[i], targetASNs[j] = targetASNs[j], targetASNs[i]
-	})
-	if len(targetASNs) > 3 {
-		targetASNs = targetASNs[:3]
+	rng.Shuffle(len(regionalFeeds), func(i, j int) { regionalFeeds[i], regionalFeeds[j] = regionalFeeds[j], regionalFeeds[i] })
+	rng.Shuffle(len(anyFeeds), func(i, j int) { anyFeeds[i], anyFeeds[j] = anyFeeds[j], anyFeeds[i] })
+
+	feedTarget := max(1, (plan.MaxIPs*35)/100)
+	feedSlot := make([]string, 0, feedTarget)
+	feedSeen := make(map[string]struct{}, feedTarget)
+	for _, fc := range append(regionalFeeds, anyFeeds...) {
+		if _, cool := seenActive[fc.IP]; cool {
+			continue
+		}
+		if _, dup := feedSeen[fc.IP]; dup {
+			continue
+		}
+		feedSeen[fc.IP] = struct{}{}
+		if fc.Port > 0 && fc.Port != 80 && fc.Port <= 65535 {
+			if _, exists := candPort[fc.IP]; !exists {
+				candPort[fc.IP] = fc.Port
+			}
+		}
+		feedSlot = append(feedSlot, fc.IP)
+		if len(feedSlot) >= feedTarget {
+			break
+		}
 	}
-	for _, asn := range targetASNs {
+	if len(feedSlot) > 0 {
+		slots = append(slots, feedSlot)
+	}
+
+	// 槽 2：公开源活跃 /24 + 高密度引导段同段邻居扩散（~35%）。
+	neighborSet := make(map[string]struct{}, 128)
+	neighborCIDRs := make([]string, 0, 128)
+	addNeighborCIDR := func(c string) {
+		if _, dup := neighborSet[c]; dup {
+			return
+		}
+		neighborSet[c] = struct{}{}
+		neighborCIDRs = append(neighborCIDRs, c)
+	}
+	for _, c := range custom.CIDRs {
+		addNeighborCIDR(c)
+	}
+	for _, fc := range regionalFeeds {
+		parts := strings.Split(fc.IP, ".")
+		if len(parts) == 4 {
+			addNeighborCIDR(parts[0] + "." + parts[1] + "." + parts[2] + ".0/24")
+		}
+	}
+	for _, c := range RegionSeedCIDRs[region] {
+		addNeighborCIDR(c)
+	}
+	neighborTarget := max(1, (plan.MaxIPs*35)/100)
+	if len(neighborCIDRs) > 0 {
+		neighborIPs := SampleAcrossSlash24WithOpt(neighborCIDRs, neighborTarget, seenActive, rng, cfg.IncludeCFOfficial)
+		if len(neighborIPs) > 0 {
+			slots = append(slots, neighborIPs)
+		}
+	}
+
+	// 槽 3：高密度精品机房 / VPS ASN 随机抽样（~20%，最多 2 个 ASN 控制元数据流量）。
+	idcASNs := append([]int{}, custom.ASNs...)
+	idcASNs = append(idcASNs, RegionIDCAsns[region]...)
+	rng.Shuffle(len(idcASNs), func(i, j int) { idcASNs[i], idcASNs[j] = idcASNs[j], idcASNs[i] })
+	if len(idcASNs) > 2 {
+		idcASNs = idcASNs[:2]
+	}
+	var idcCIDRs []string
+	for _, asn := range idcASNs {
 		if ctx.Err() != nil {
 			break
 		}
 		if ok, _ := meter.CheckBudget(cfg.DailyLimitMB, cfg.CellularLimitMB); !ok {
 			break
 		}
-		pfxs, err := asnClient.FetchPrefixes(ctx, asn)
-		if err == nil {
-			cidrs = append(cidrs, pfxs...)
+		if pfxs, err := asnClient.FetchPrefixes(ctx, asn); err == nil {
+			idcCIDRs = append(idcCIDRs, pfxs...)
+		}
+	}
+	idcTarget := max(1, (plan.MaxIPs*20)/100)
+	if len(idcCIDRs) > 0 {
+		idcIPs := SampleAcrossSlash24WithOpt(idcCIDRs, idcTarget, seenActive, rng, cfg.IncludeCFOfficial)
+		if len(idcIPs) > 0 {
+			slots = append(slots, idcIPs)
 		}
 	}
 
-	remaining := plan.MaxIPs - len(candidates)
-	if remaining > 0 && len(cidrs) > 0 {
-		sampled := SampleAcrossSlash24(cidrs, remaining, seenActive, rng)
-		candidates = append(candidates, sampled...)
+	// 槽 4：家宽 ISP ASN 探索（~10%，最多 1 个 ASN 顺带摸奖）。
+	resASNs := append([]int{}, RegionResAsns[region]...)
+	rng.Shuffle(len(resASNs), func(i, j int) { resASNs[i], resASNs[j] = resASNs[j], resASNs[i] })
+	if len(resASNs) > 1 {
+		resASNs = resASNs[:1]
+	}
+	var resCIDRs []string
+	for _, asn := range resASNs {
+		if ctx.Err() != nil {
+			break
+		}
+		if ok, _ := meter.CheckBudget(cfg.DailyLimitMB, cfg.CellularLimitMB); !ok {
+			break
+		}
+		if pfxs, err := asnClient.FetchPrefixes(ctx, asn); err == nil {
+			resCIDRs = append(resCIDRs, pfxs...)
+		}
+	}
+	resTarget := max(1, (plan.MaxIPs*10)/100)
+	if len(resCIDRs) > 0 {
+		resIPs := SampleAcrossSlash24WithOpt(resCIDRs, resTarget, seenActive, rng, cfg.IncludeCFOfficial)
+		if len(resIPs) > 0 {
+			slots = append(slots, resIPs)
+		}
+	}
+
+	// 槽 5（可选）：Cloudflare 官方 Anycast 段（仅本地查看/导出，绝不写入 pending_upload.txt）。
+	if cfg.IncludeCFOfficial {
+		cfTarget := max(1, (plan.MaxIPs*25)/100)
+		cfIPs := SampleAcrossSlash24WithOpt(cfOfficialCIDRs, cfTarget, seenActive, rng, true)
+		if len(cfIPs) > 0 {
+			slots = append(slots, cfIPs)
+		}
+	}
+
+	// 轮询交错合并各槽去重，确保开扫即覆盖高命中直连候选与同 /24 邻居。
+	candidates := make([]string, 0, plan.MaxIPs)
+	candSeen := make(map[string]struct{}, plan.MaxIPs)
+	idx := 0
+	for len(candidates) < plan.MaxIPs {
+		progressed := false
+		for _, slot := range slots {
+			if idx < len(slot) {
+				progressed = true
+				ip := slot[idx]
+				if _, dup := candSeen[ip]; !dup {
+					candSeen[ip] = struct{}{}
+					candidates = append(candidates, ip)
+					if len(candidates) >= plan.MaxIPs {
+						break
+					}
+				}
+			}
+		}
+		if !progressed {
+			break
+		}
+		idx++
 	}
 
 	if len(candidates) == 0 {
@@ -440,6 +570,7 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 					FraudScore:    info.FraudScore,
 					IsResidential: info.IsResidential,
 					IsBroadcast:   info.IsBroadcast,
+					IsCFOfficial:  IsCFOfficialIP(net.ParseIP(ip)),
 					ExitIP:        info.IP,
 					IsSelfExit:    false,
 					ProbeMode:     cfg.ProbeMode,
@@ -469,11 +600,17 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 	existingHits := LoadHits(paths.Hits)
 	allHits, _ := MergeAndSaveHits(paths, existingHits, newHits)
 	if len(newHits) > 0 {
+		// CF 官方段仅保留在本地 hits.jsonl / export_extra.txt，绝不写入 pending_upload.txt 污染上游池。
 		lines := make([]string, 0, len(newHits))
 		for _, h := range newHits {
+			if h.IsCFOfficial {
+				continue
+			}
 			lines = append(lines, FormatExportLine(h))
 		}
-		_ = AppendPending(paths.PendingUpload, lines)
+		if len(lines) > 0 {
+			_ = AppendPending(paths.PendingUpload, lines)
+		}
 	}
 
 	// 统计累计与家宽数量。

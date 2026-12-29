@@ -846,7 +846,7 @@
         </span>
         <div style="min-width:0">
           <div class="brand-title">CFEdge Scanner</div>
-          <div class="brand-sub" id="subTitle">v1.0.0</div>
+          <div class="brand-sub" id="subTitle">v1.1.0</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -1032,6 +1032,15 @@
             </div>
           </div>
           <div class="field full">
+            <div class="toggle-row">
+              <span class="toggle-label" id="lblIncludeCf"></span>
+              <label class="switch">
+                <input type="checkbox" id="chkIncludeCf">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="field full">
             <label for="inpWorkerUrl" id="lblWorkerUrl"></label>
             <input class="input break-url" type="url" id="inpWorkerUrl" placeholder="https://ingest.example.com">
           </div>
@@ -1083,7 +1092,7 @@
 
   var I18N = {
     zh: {
-      sub: "v1.0.0 · 静默低功耗守护",
+      sub: "v1.1.0 · 静默低功耗守护",
       offline: "当前不在 KernelSU / SukiSU / APatch WebUI 环境，已进入只读预览模式。",
       running: "守护运行中",
       stopped: "守护未运行",
@@ -1120,6 +1129,7 @@
       expectHeader: "预期响应头关键字（可选）",
       wsProbe: "RFC 6455 WS 握手校验",
       onlyRes: "仅保留家宽节点",
+      includeCf: "包含 CF 官方优选段（仅本地/导出，不上传队列）",
       workerUrl: "Worker 上报地址",
       tokenLabel: "Token 或导入配置 JSON（严格 0600 存储）",
       tokenSet: "已配置（长度 {n}）",
@@ -1139,6 +1149,7 @@
       colAction: "操作",
       residential: "家宽",
       idc: "机房",
+      cfOfficial: "CF官方",
       copy: "复制",
       copied: "已复制到剪贴板",
       copyFail: "剪贴板不可用",
@@ -1173,7 +1184,7 @@
       }
     },
     en: {
-      sub: "v1.0.0 · Silent Low-Power Daemon",
+      sub: "v1.1.0 · Silent Low-Power Daemon",
       offline: "Not running inside KernelSU / SukiSU / APatch WebUI. Showing read-only preview.",
       running: "Daemon Running",
       stopped: "Daemon Stopped",
@@ -1210,6 +1221,7 @@
       expectHeader: "Expected Header Substring (optional)",
       wsProbe: "RFC 6455 WS Upgrade Check",
       onlyRes: "Residential Nodes Only",
+      includeCf: "Include CF Official Ranges (local/export only, skipped on upload)",
       workerUrl: "Worker Ingest URL",
       tokenLabel: "Token or Config JSON (saved 0600)",
       tokenSet: "Configured (len {n})",
@@ -1229,6 +1241,7 @@
       colAction: "Action",
       residential: "Residential",
       idc: "Datacenter",
+      cfOfficial: "CF Official",
       copy: "Copy",
       copied: "Copied to clipboard",
       copyFail: "Clipboard unavailable",
@@ -1371,7 +1384,7 @@
 
   function previewStatus() {
     return {
-      version: "1.0.0",
+      version: "1.1.0",
       running: false,
       probing: false,
       pid: 0,
@@ -1395,6 +1408,7 @@
         expect_header: "",
         ws_probe: false,
         only_residential: false,
+        include_cf_official: false,
         worker_url: ""
       },
       state: {
@@ -1442,6 +1456,7 @@
     document.getElementById("lblExpectHeader").textContent = t("expectHeader");
     document.getElementById("lblWsProbe").textContent = t("wsProbe");
     document.getElementById("lblOnlyRes").textContent = t("onlyRes");
+    document.getElementById("lblIncludeCf").textContent = t("includeCf");
     document.getElementById("lblWorkerUrl").textContent = t("workerUrl");
     document.getElementById("lblToken").textContent = t("tokenLabel");
     document.getElementById("btnSaveCfg").textContent = t("saveCfg");
@@ -1584,6 +1599,7 @@
     document.getElementById("inpExpectHeader").value = cfg.expect_header || "";
     document.getElementById("chkWsProbe").checked = !!cfg.ws_probe;
     document.getElementById("chkOnlyRes").checked = !!cfg.only_residential;
+    document.getElementById("chkIncludeCf").checked = !!cfg.include_cf_official;
     document.getElementById("inpWorkerUrl").value = cfg.worker_url || "";
     document.getElementById("tokenMetaHint").textContent = data.token_configured
       ? t("tokenSet", { n: data.token_len || 0 })
@@ -1645,8 +1661,8 @@
 
       var tdType = document.createElement("td");
       var tBadge = document.createElement("span");
-      tBadge.className = "badge" + (h.is_residential ? " res" : "");
-      tBadge.textContent = h.is_residential ? t("residential") : t("idc");
+      tBadge.className = "badge" + (h.is_cf_official ? " warn" : (h.is_residential ? " res" : ""));
+      tBadge.textContent = h.is_cf_official ? t("cfOfficial") : (h.is_residential ? t("residential") : t("idc"));
       tdType.appendChild(tBadge);
       tr.appendChild(tdType);
 
@@ -1738,12 +1754,14 @@
         var eStatus = (typeof parsed.expect_status === "number" && Number.isFinite(parsed.expect_status)) ? parsed.expect_status : ((typeof parsed.expectStatus === "number" && Number.isFinite(parsed.expectStatus)) ? parsed.expectStatus : null);
         var eHeader = typeof parsed.expect_header === "string" ? parsed.expect_header : (typeof parsed.expectHeader === "string" ? parsed.expectHeader : null);
         var pMode = typeof parsed.probe_mode === "string" ? parsed.probe_mode : (typeof parsed.probeMode === "string" ? parsed.probeMode : null);
+        var iCf = typeof parsed.include_cf_official === "boolean" ? parsed.include_cf_official : (typeof parsed.includeCfOfficial === "boolean" ? parsed.includeCfOfficial : null);
         if (wUrl !== null) cfgPatch.worker_url = wUrl.trim();
         if (sHost !== null) cfgPatch.sni_host = sHost.trim();
         if (pPath !== null) cfgPatch.probe_path = pPath.trim();
         if (eStatus !== null) cfgPatch.expect_status = eStatus;
         if (eHeader !== null) cfgPatch.expect_header = eHeader;
         if (pMode !== null) cfgPatch.probe_mode = pMode;
+        if (iCf !== null) cfgPatch.include_cf_official = iCf;
       } catch (e) {
         showToast(t("execFail", { e: "JSON" }));
         return;
@@ -1940,6 +1958,7 @@
         expect_header: document.getElementById("inpExpectHeader").value,
         ws_probe: document.getElementById("chkWsProbe").checked,
         only_residential: document.getElementById("chkOnlyRes").checked,
+        include_cf_official: document.getElementById("chkIncludeCf").checked,
         worker_url: document.getElementById("inpWorkerUrl").value.trim()
       });
     });

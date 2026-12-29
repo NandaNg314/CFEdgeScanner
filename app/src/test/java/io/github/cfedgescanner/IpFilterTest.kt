@@ -71,6 +71,12 @@ class IpFilterTest {
 
         // Control public ISP IP should be allowed
         assertTrue(IpFilter.isScannableIp("118.200.12.34"))
+
+        // Optional allowCfOfficial permits official CF ranges while still blocking non-public & public DNS
+        assertTrue(IpFilter.isScannableIp("104.16.10.20", allowCfOfficial = true))
+        assertTrue(IpFilter.isCloudflareOfficial("104.16.10.20"))
+        assertFalse(IpFilter.isScannableIp("1.1.1.1", allowCfOfficial = true))
+        assertFalse(IpFilter.isScannableIp("192.168.1.1", allowCfOfficial = true))
     }
 
     @Test
