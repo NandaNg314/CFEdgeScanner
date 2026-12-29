@@ -169,6 +169,8 @@
     <string name="hint_worker_url">https://ingest.example.com</string>
     <string name="label_bearer_token">Bearer Token</string>
     <string name="hint_bearer_token">Stored in EncryptedSharedPreferences only</string>
+    <string name="label_proxycheck_key">ProxyCheck API Key (optional)</string>
+    <string name="hint_proxycheck_key">Encrypted. Free key raises IPv6 purity quota to 1,000/day.</string>
     <string name="action_import_json">Import JSON</string>
     <string name="action_test_worker">Test Connection</string>
     <string name="dialog_import_json_title">Import JSON Config</string>

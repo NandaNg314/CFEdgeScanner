@@ -90,6 +90,7 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.etWorkerUrl.setText(settings.getWorkerUrl())
         binding.etBearerToken.setText(settings.getBearerToken())
+        binding.etProxyCheckKey.setText(settings.getProxyCheckApiKey())
 
         suppressLanguageCallback = true
         when (settings.getLanguageTag()) {
@@ -157,6 +158,7 @@ class SettingsActivity : AppCompatActivity() {
         val normalizedPath = if (rawPath.isEmpty()) "/cdn-cgi/trace" else if (rawPath.startsWith("/")) rawPath else "/$rawPath"
         val workerUrl = binding.etWorkerUrl.text?.toString()?.trim().orEmpty()
         val token = binding.etBearerToken.text?.toString()?.trim().orEmpty()
+        val proxyCheckKey = binding.etProxyCheckKey.text?.toString()?.trim().orEmpty()
 
         if (sniHost.isNotEmpty() && !ProbeParser.isSafeSniHost(sniHost)) {
             showSnack(getString(R.string.toast_invalid_input))
@@ -171,6 +173,10 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         if (token.isNotEmpty() && !ProbeParser.isSafeBearerToken(token)) {
+            showSnack(getString(R.string.toast_invalid_input))
+            return
+        }
+        if (proxyCheckKey.isNotEmpty() && !ProbeParser.isSafeBearerToken(proxyCheckKey)) {
             showSnack(getString(R.string.toast_invalid_input))
             return
         }
@@ -213,7 +219,13 @@ class SettingsActivity : AppCompatActivity() {
             true
         }
 
-        if (!urlOk || !tokenOk) {
+        val pcOk = if (proxyCheckKey != settings.getProxyCheckApiKey() || proxyCheckKey.isNotEmpty()) {
+            settings.setProxyCheckApiKey(proxyCheckKey)
+        } else {
+            true
+        }
+
+        if (!urlOk || !tokenOk || !pcOk) {
             showSnack(getString(R.string.toast_keystore_save_failed))
         } else {
             showSnack(getString(R.string.toast_settings_saved))
@@ -235,6 +247,7 @@ class SettingsActivity : AppCompatActivity() {
                 val credSaved = settings.applyImportConfig(parsed)
                 parsed.workerUrl?.let { binding.etWorkerUrl.setText(it) }
                 parsed.token?.let { binding.etBearerToken.setText(it) }
+                parsed.proxyCheckKey?.let { binding.etProxyCheckKey.setText(it) }
                 parsed.sniHost?.let { binding.etSniHost.setText(it) }
                 parsed.probePath?.let { binding.etProbePath.setText(it) }
                 parsed.expectStatus?.let { binding.etExpectStatus.setText(it.toString()) }

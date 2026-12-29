@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.3.0)
+## Download (v1.3.1)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.0.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.1.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -59,7 +59,11 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.3.0**:
+- **What's New in v1.3.1**:
+  - **IPv6 `/64` & Mother-Host `/48` Purity Prefix Cache**: Reuses `proxycheck.io/v2` scoring across randomized IPv6 suffixes sharing the same `/64` exit subnet or same `(ingress /24, exit /48)` mother-host pool (~80% fewer quota calls).
+  - **Optional Encrypted `proxyCheckKey` Support**: Store a free `proxycheck.io` API key strictly in `EncryptedSharedPreferences` (Settings UI or JSON import `proxyCheckKey`) to raise daily IPv6 purity quota from ~100 to 1,000 queries/day. Also supports `onlyCleanUpload` in JSON import and fixes Android 14+ `RECEIVER_EXPORTED` battery broadcast registration.
+  - **Region-Isolated Pool Seeds (`pool_cidrs_by_region`)**: `GET /pool-context` now buckets active `/24` seeds by region (`SG`/`HK`/`JP`/`US`/`KR`/`TW`/`EU`) so regional scans never pull unrelated countries' `/24` ranges, and untagged `ANY` public feeds are only used as a small fallback when regional feeds are sparse (`< 40`).
+- **v1.3.0 Highlights**:
   - **Smart `/24` Hot-Subnet Discovery & Alive-Only Multi-Port Probing**: Eliminates ~15,000 wasted dead-IP alternate-port timeouts by probing `:8443` / `:2053` / `:2083` **only** on alive `:443` hosts. Replaces the broken hard cap with a dedicated `/24` deep-dive budget: `GENTLE` probes `+12` randomized neighbors on first hit; `NORMAL` probes `+48` on first hit and sweeps the remaining full `/24` on a 2nd distinct hit IP. Targets boutique high-density transit/VPS ASNs and marks truly net-new nodes with a `New` badge.
   - **IPv6 Exit Purity Scoring (`proxycheck.io/v2`)**: Automatically runs a cached, rate-limit-aware HTTPS purity lookup when `my.ippure.com/v1/info` omits `fraudScore` (such as IPv6 exits) or times out, applying a non-residential IPv6 floor (`R18` / `R08` ISP) so IPv6 exits get real risk scores without fake `R00`.
   - **Hard Per-Probe Deadlines (`withTimeoutOrNull`)**: Enforces strict total-duration caps on TCP, TLS, WebSocket, IPPure, CF Turnstile shield, and ProxyCheck probes so half-open slow streams can never stall coroutines until scan end.

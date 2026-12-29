@@ -169,6 +169,8 @@
     <string name="hint_worker_url">https://ingest.example.com</string>
     <string name="label_bearer_token">Bearer Token</string>
     <string name="hint_bearer_token">仅安全存入 EncryptedSharedPreferences</string>
+    <string name="label_proxycheck_key">ProxyCheck API Key（可选）</string>
+    <string name="hint_proxycheck_key">加密存储；填写免费 Key 可将 IPv6 纯净度额度提至 1,000 次/天。</string>
     <string name="action_import_json">一键导入 JSON</string>
     <string name="action_test_worker">测试连通</string>
     <string name="dialog_import_json_title">粘贴 JSON 配置导入</string>

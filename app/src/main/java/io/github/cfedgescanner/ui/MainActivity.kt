@@ -110,6 +110,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        suppressUiCallbacks = true
+        binding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
+        binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
+        binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
+        suppressUiCallbacks = false
         val maxTlsMs = settings.getMaxTlsMs()
         if (::adapter.isInitialized) {
             adapter.maxTlsMs = maxTlsMs

@@ -246,6 +246,82 @@ object ProbeParser {
     }
 
     /**
+     * Parses a standard or compressed IPv6 address literal into 8 16-bit hextets (0..0xFFFF)
+     * without performing any DNS lookup. Returns null for malformed literals.
+     */
+    fun expandIpv6Hextets(ip: String): IntArray? {
+        val clean = ip.trim().substringBefore('%')
+        if (clean.isEmpty() || !clean.contains(':')) return null
+        if (clean.contains(":::")) return null
+        val doubleColonIdx = clean.indexOf("::")
+        if (doubleColonIdx >= 0 && clean.indexOf("::", doubleColonIdx + 2) >= 0) return null
+
+        val result = IntArray(8)
+        if (doubleColonIdx >= 0) {
+            val leftPart = clean.substring(0, doubleColonIdx)
+            val rightPart = clean.substring(doubleColonIdx + 2)
+            val leftTokens = if (leftPart.isEmpty()) emptyList() else leftPart.split(':')
+            val rightTokens = if (rightPart.isEmpty()) emptyList() else rightPart.split(':')
+            if (leftTokens.size + rightTokens.size >= 8) return null
+
+            for (i in leftTokens.indices) {
+                val v = parseHextet(leftTokens[i]) ?: return null
+                result[i] = v
+            }
+            val rightOffset = 8 - rightTokens.size
+            for (i in rightTokens.indices) {
+                val v = parseHextet(rightTokens[i]) ?: return null
+                result[rightOffset + i] = v
+            }
+            return result
+        } else {
+            val tokens = clean.split(':')
+            if (tokens.size != 8) return null
+            for (i in 0 until 8) {
+                val v = parseHextet(tokens[i]) ?: return null
+                result[i] = v
+            }
+            return result
+        }
+    }
+
+    private fun parseHextet(token: String): Int? {
+        if (token.isEmpty() || token.length > 4) return null
+        return token.toIntOrNull(16)?.takeIf { it in 0..0xFFFF }
+    }
+
+    /**
+     * Returns canonical IPv6 prefix cache key for the first [prefixHextets] groups
+     * (4 = /64, 3 = /48), e.g. "v6p64:2a0e:97c0:07d4:3643".
+     */
+    fun ipv6PrefixKey(ip: String, prefixHextets: Int = 4): String? {
+        if (prefixHextets !in 1..8) return null
+        val hextets = expandIpv6Hextets(ip) ?: return null
+        val bits = prefixHextets * 16
+        return buildString {
+            append("v6p").append(bits).append(':')
+            for (i in 0 until prefixHextets) {
+                if (i > 0) append(':')
+                append(hextets[i].toString(16).padStart(4, '0'))
+            }
+        }
+    }
+
+    /**
+     * Returns canonical "a.b.c" /24 key for a valid IPv4 string.
+     */
+    fun ipv4Slash24Key(ip: String): String? {
+        val clean = ip.trim()
+        val parts = clean.split('.')
+        if (parts.size != 4) return null
+        for (p in parts) {
+            val n = p.toIntOrNull() ?: return null
+            if (n !in 0..255) return null
+        }
+        return "${parts[0]}.${parts[1]}.${parts[2]}"
+    }
+
+    /**
      * Clamps user-configured max TLS handshake latency threshold into safe bounds.
      */
     fun normalizeMaxTlsMs(raw: Int?): Int {
@@ -537,9 +613,18 @@ object ProbeParser {
         val includeCfOfficial = obj.booleanOrNull("includeCfOfficial", "include_cf_official")
         val maxTlsMs = obj.intOrNull("maxTlsMs", "max_tls_ms", "maxRttMs", "max_rtt_ms")
             ?.let { normalizeMaxTlsMs(it) }
+        val rawProxyCheckKey = when {
+            obj.containsKey("proxyCheckKey") -> (obj["proxyCheckKey"] as? String)?.trim()
+            obj.containsKey("proxycheck_key") -> (obj["proxycheck_key"] as? String)?.trim()
+            obj.containsKey("proxycheckApiKey") -> (obj["proxycheckApiKey"] as? String)?.trim()
+            obj.containsKey("proxycheck_api_key") -> (obj["proxycheck_api_key"] as? String)?.trim()
+            else -> null
+        }
+        val onlyCleanUpload = obj.booleanOrNull("onlyCleanUpload", "only_clean_upload")
 
         if (workerUrl == null && token == null && sniHost == null && probePath == null &&
-            expectStatus == null && expectHeader == null && includeCfOfficial == null && maxTlsMs == null
+            expectStatus == null && expectHeader == null && includeCfOfficial == null &&
+            maxTlsMs == null && rawProxyCheckKey == null && onlyCleanUpload == null
         ) {
             return null
         }
@@ -547,6 +632,7 @@ object ProbeParser {
         // Strict HTTPS URI & CRLF / control-character injection checks
         if (workerUrl != null && !isSafeWorkerUrl(workerUrl)) return null
         if (token != null && !isSafeBearerToken(token)) return null
+        if (rawProxyCheckKey != null && rawProxyCheckKey.isNotEmpty() && !isSafeBearerToken(rawProxyCheckKey)) return null
         if (sniHost != null && !isSafeSniHost(sniHost)) return null
         if (probePath != null && !isSafeProbePath(probePath)) return null
         if (expectHeader != null && expectHeader.any { it.code < 0x20 || it.code == 0x7F }) return null
@@ -559,7 +645,9 @@ object ProbeParser {
             expectStatus = expectStatus,
             expectHeader = expectHeader?.trim(),
             includeCfOfficial = includeCfOfficial,
-            maxTlsMs = maxTlsMs
+            maxTlsMs = maxTlsMs,
+            proxyCheckKey = rawProxyCheckKey,
+            onlyCleanUpload = onlyCleanUpload
         )
     }
 

@@ -67,7 +67,12 @@ class SecureSettingsStore private constructor(context: Context) {
         }
     }
 
-    fun savePoolContextCache(poolCount: Int, poolIps: Set<String>, poolCidrs: List<String>) {
+    fun savePoolContextCache(
+        poolCount: Int,
+        poolIps: Set<String>,
+        poolCidrs: List<String>,
+        poolCidrsByRegion: Map<String, List<String>> = emptyMap()
+    ) {
         if (!BuildConfig.IS_PERSONAL_EDITION) return
         runCatching {
             val payload = io.github.cfedgescanner.core.MiniJson.encode(
@@ -75,6 +80,7 @@ class SecureSettingsStore private constructor(context: Context) {
                     "pool_count" to poolCount,
                     "pool_ips" to poolIps.toList(),
                     "pool_cidrs" to poolCidrs,
+                    "pool_cidrs_by_region" to poolCidrsByRegion,
                     "updated_at" to System.currentTimeMillis()
                 )
             )
@@ -95,6 +101,29 @@ class SecureSettingsStore private constructor(context: Context) {
             val cidrs = (obj["pool_cidrs"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
             Triple(count, ips, cidrs)
         }.getOrDefault(Triple(0, emptySet(), emptyList()))
+    }
+
+    fun loadPoolCidrsByRegion(): Map<String, List<String>> {
+        if (!BuildConfig.IS_PERSONAL_EDITION) return emptyMap()
+        val file = java.io.File(appContext.filesDir, POOL_CONTEXT_CACHE_FILE)
+        if (!file.isFile) return emptyMap()
+        return runCatching {
+            val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
+                ?: return emptyMap()
+            val byRegion = obj["pool_cidrs_by_region"] as? Map<*, *> ?: return emptyMap()
+            val result = HashMap<String, List<String>>()
+            for ((k, v) in byRegion) {
+                val key = (k as? String)?.trim()?.uppercase().orEmpty()
+                if (key.isEmpty()) continue
+                val list = (v as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
+                    .orEmpty()
+                if (list.isNotEmpty()) {
+                    result[key] = list
+                }
+            }
+            result
+        }.getOrDefault(emptyMap())
     }
 
     @Suppress("DEPRECATION")
@@ -306,6 +335,24 @@ class SecureSettingsStore private constructor(context: Context) {
         return true
     }
 
+    /**
+     * Reads optional ProxyCheck API key strictly from EncryptedSharedPreferences.
+     */
+    fun getProxyCheckApiKey(): String =
+        securePrefs?.getString(KEY_SECURE_PROXYCHECK_KEY, "")?.trim().orEmpty()
+
+    /**
+     * Saves optional ProxyCheck API key strictly into EncryptedSharedPreferences.
+     * Rejects whitespace/control chars and returns false if KeyStore is unavailable.
+     */
+    fun setProxyCheckApiKey(apiKey: String): Boolean {
+        val clean = apiKey.trim()
+        if (clean.isNotEmpty() && !ProbeParser.isSafeBearerToken(clean)) return false
+        val sp = securePrefs ?: return false
+        sp.edit().putString(KEY_SECURE_PROXYCHECK_KEY, clean).apply()
+        return true
+    }
+
     fun hasWorkerCredentials(): Boolean =
         ProbeParser.isSafeWorkerUrl(getWorkerUrl()) && ProbeParser.isSafeBearerToken(getBearerToken())
 
@@ -320,6 +367,12 @@ class SecureSettingsStore private constructor(context: Context) {
         }
         if (parsed.token != null) {
             if (!setBearerToken(parsed.token)) credSaved = false
+        }
+        if (parsed.proxyCheckKey != null) {
+            if (!setProxyCheckApiKey(parsed.proxyCheckKey)) credSaved = false
+        }
+        if (parsed.onlyCleanUpload != null) {
+            setOnlyCleanUpload(parsed.onlyCleanUpload)
         }
         if (parsed.sniHost != null) {
             setSniHost(parsed.sniHost)
@@ -359,7 +412,8 @@ class SecureSettingsStore private constructor(context: Context) {
         languageTag = getLanguageTag(),
         includeCfOfficial = isIncludeCfOfficial(),
         maxTlsMs = getMaxTlsMs(),
-        enableCfShield = isCfShieldEnabled()
+        enableCfShield = isCfShieldEnabled(),
+        proxyCheckApiKey = getProxyCheckApiKey()
     )
 
     companion object {
@@ -389,6 +443,7 @@ class SecureSettingsStore private constructor(context: Context) {
 
         private const val KEY_SECURE_WORKER_URL = "worker_url"
         private const val KEY_SECURE_TOKEN = "bearer_token"
+        private const val KEY_SECURE_PROXYCHECK_KEY = "proxycheck_api_key"
 
         const val LANG_SYSTEM = "system"
         const val LANG_EN = "en"

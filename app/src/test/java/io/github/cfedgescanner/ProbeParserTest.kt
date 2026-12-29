@@ -318,12 +318,20 @@ class ProbeParserTest {
         )
         assertFalse(falseResp.effectiveOk)
 
-        // accepted=0 && rejected>0 must NOT mark uploaded
+        // all-rejected response: accepted=0 && rejected>0 must NOT mark uploaded
         val allRejectedResp = IngestClient.parseIngestBatchResponse(
             200,
             """{"ok":true,"accepted":0,"added":0,"duplicate":0,"rejected":5,"queue_count":3}"""
         )
         assertFalse(allRejectedResp.effectiveOk)
+
+        // GET /pool-context region-isolated buckets
+        val poolContextJson = """{"ok":true,"queue_count":0,"pool_count":151,"pool_ips":["8.222.70.238"],"pool_cidrs":["8.222.70.0/24","209.9.201.0/24"],"pool_cidrs_by_region":{"SG":["8.222.70.0/24"],"HK":["209.9.201.0/24"]}}"""
+        val ctx = IngestClient.parseStatusJson(poolContextJson)
+        assertEquals(151, ctx.poolCount)
+        assertEquals(listOf("8.222.70.0/24"), ctx.poolCidrsByRegion["SG"])
+        assertEquals(listOf("209.9.201.0/24"), ctx.poolCidrsByRegion["HK"])
+        assertFalse(ctx.poolCidrsByRegion["SG"]!!.contains("209.9.201.0/24"))
     }
 
     @Test
@@ -446,6 +454,23 @@ class ProbeParserTest {
         val seeds = ProbeParser.parsePersonalSeedCidrs("SG:1.2.3.0/24,4.5.6.0/24;HK:7.8.9.0/24")
         assertEquals(listOf("1.2.3.0/24", "4.5.6.0/24"), seeds["SG"])
         assertEquals(listOf("7.8.9.0/24"), seeds["HK"])
+    }
+
+    @Test
+    fun expandsIpv6PrefixesAndParsesProxyCheckKeyImport() {
+        assertEquals("v6p64:2a0e:97c0:07d4:3643", ProbeParser.ipv6PrefixKey("2a0e:97c0:7d4:3643:ec85:7b27:6bff:2a54", 4))
+        assertEquals("v6p48:2a0e:97c0:07d4", ProbeParser.ipv6PrefixKey("2a0e:97c0:7d4:5f0a::1", 3))
+        assertEquals("v6p64:2400:6180:0000:00d2", ProbeParser.ipv6PrefixKey("2400:6180:0:d2::2:db9a", 4))
+        assertEquals("v6p64:0000:0000:0000:0000", ProbeParser.ipv6PrefixKey("::1", 4))
+        assertNull(ProbeParser.expandIpv6Hextets("2a0e:::1"))
+        assertNull(ProbeParser.expandIpv6Hextets("not-an-ip"))
+        assertEquals("50.114.55", ProbeParser.ipv4Slash24Key("50.114.55.169"))
+
+        val imp = ProbeParser.parseImportConfigJson("""{"proxyCheckKey":"demo-key-123","onlyCleanUpload":true}""")
+        assertNotNull(imp)
+        assertEquals("demo-key-123", imp!!.proxyCheckKey)
+        assertEquals(true, imp.onlyCleanUpload)
+        assertNull(ProbeParser.parseImportConfigJson("""{"proxyCheckKey":"bad key\r\n"}"""))
     }
 
     @Test

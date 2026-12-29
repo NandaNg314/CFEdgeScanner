@@ -77,7 +77,8 @@ data class ScanConfig(
     val languageTag: String,
     val includeCfOfficial: Boolean = false,
     val maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
-    val enableCfShield: Boolean = false
+    val enableCfShield: Boolean = false,
+    val proxyCheckApiKey: String = ""
 ) {
     companion object {
         const val DEFAULT_MAX_TLS_MS = 1200
@@ -154,7 +155,8 @@ data class QueueStatus(
     val checkedAt: Long = 0L,
     val poolCount: Int = 0,
     val poolIps: Set<String> = emptySet(),
-    val poolCidrs: List<String> = emptyList()
+    val poolCidrs: List<String> = emptyList(),
+    val poolCidrsByRegion: Map<String, List<String>> = emptyMap()
 )
 
 data class ParsedCustomTargets(
@@ -171,7 +173,9 @@ data class ImportConfigResult(
     val expectStatus: Int?,
     val expectHeader: String?,
     val includeCfOfficial: Boolean? = null,
-    val maxTlsMs: Int? = null
+    val maxTlsMs: Int? = null,
+    val proxyCheckKey: String? = null,
+    val onlyCleanUpload: Boolean? = null
 )
 
 data class CheckpointState(

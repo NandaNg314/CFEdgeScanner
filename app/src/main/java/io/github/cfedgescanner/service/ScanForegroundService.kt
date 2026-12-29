@@ -95,7 +95,7 @@ class ScanForegroundService : Service() {
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
+            if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
             if (activeProfile != ScanProfile.NORMAL) return
             if (isBatteryTooLowUnplugged(intent)) {
                 triggerLowBatteryPause()
@@ -466,7 +466,8 @@ class ScanForegroundService : Service() {
                                                     existingIsResidential = isRes,
                                                     existingCountry = realCountry,
                                                     existingAsn = asn,
-                                                    existingOrg = org
+                                                    existingOrg = org,
+                                                    proxyCheckApiKey = config.proxyCheckApiKey
                                                 )
                                                 if (pcScored != null) {
                                                     fraudScore = pcScored.fraudScore
@@ -732,13 +733,27 @@ class ScanForegroundService : Service() {
         val preset = PresetCatalog.findById(regionId)
         val slots = ArrayList<List<CandidateEndpoint>>()
 
-        // Slot 0 (Personal Edition only): curated private gold /24 seeds + live pool /24s (high-priority discovery!)
+        // Slot 0 (Personal Edition only): curated private gold /24 seeds + region-isolated live pool /24s
         if (BuildConfig.IS_PERSONAL_EDITION) {
             val personalCidrs = LinkedHashSet<String>()
             val seedMap = ProbeParser.parsePersonalSeedCidrs(BuildConfig.PERSONAL_SEED_CIDRS)
-            seedMap[regionId.uppercase()]?.let { personalCidrs.addAll(it) }
-            val (_, _, livePoolCidrs) = settings.loadPoolContextCache()
-            personalCidrs.addAll(livePoolCidrs)
+            val regionKey = regionId.uppercase()
+            seedMap[regionKey]?.let { personalCidrs.addAll(it) }
+            var regionPoolMap = settings.loadPoolCidrsByRegion()
+            if (regionPoolMap.isEmpty() && settings.hasWorkerCredentials()) {
+                val fresh = ingestClient.fetchStatus(settings.getWorkerUrl(), settings.getBearerToken())
+                if (fresh.poolCount > 0) {
+                    settings.savePoolContextCache(
+                        fresh.poolCount,
+                        fresh.poolIps,
+                        fresh.poolCidrs,
+                        fresh.poolCidrsByRegion
+                    )
+                    regionPoolMap = fresh.poolCidrsByRegion
+                    _queueStatusFlow.value = fresh
+                }
+            }
+            regionPoolMap[regionKey]?.let { personalCidrs.addAll(it) }
             val personalTarget = (maxIps * 45) / 100
             if (personalCidrs.isNotEmpty() && personalTarget > 0) {
                 val personalIps = SubnetSampler.sampleAcross24(
@@ -758,12 +773,17 @@ class ScanForegroundService : Service() {
         val feedCandidates = feedClient.getCandidatesForRegion(preset.countryCodes, allowCfOfficial = allowCf)
         val regionalFeeds = feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
         val anyFeeds = feedCandidates.filter { it.cc == "ANY" }.shuffled()
+        val effectiveFeeds = if (regionalFeeds.size >= 40) {
+            regionalFeeds
+        } else {
+            regionalFeeds + anyFeeds.take(40 - regionalFeeds.size)
+        }
 
         val feedPct = if (BuildConfig.IS_PERSONAL_EDITION) 15 else 35
         val feedTarget = (maxIps * feedPct) / 100
         val feedSlot = ArrayList<CandidateEndpoint>(feedTarget)
         val feedSeen = HashSet<String>()
-        for (fc in (regionalFeeds + anyFeeds)) {
+        for (fc in effectiveFeeds) {
             if (fc.ip in cooldownIps) continue
             val p = if (profile == ScanProfile.GENTLE) 443 else fc.port
             val ep = CandidateEndpoint(fc.ip, p)
@@ -914,7 +934,12 @@ class ScanForegroundService : Service() {
             settings.getBearerToken()
         )
         if (updatedStatus.poolCount > 0) {
-            settings.savePoolContextCache(updatedStatus.poolCount, updatedStatus.poolIps, updatedStatus.poolCidrs)
+            settings.savePoolContextCache(
+                updatedStatus.poolCount,
+                updatedStatus.poolIps,
+                updatedStatus.poolCidrs,
+                updatedStatus.poolCidrsByRegion
+            )
         }
         _queueStatusFlow.value = updatedStatus
     }
@@ -955,7 +980,7 @@ class ScanForegroundService : Service() {
         val ok = runCatching {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(batteryReceiver, filter, RECEIVER_NOT_EXPORTED)
+                registerReceiver(batteryReceiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 registerReceiver(batteryReceiver, filter)
             }
@@ -1136,11 +1161,13 @@ class ScanForegroundService : Service() {
             }
             if (BuildConfig.IS_PERSONAL_EDITION && _queueStatusFlow.value.poolCount == 0) {
                 val (pCount, pIps, pCidrs) = settings.loadPoolContextCache()
+                val pByRegion = settings.loadPoolCidrsByRegion()
                 if (pCount > 0) {
                     _queueStatusFlow.value = _queueStatusFlow.value.copy(
                         poolCount = pCount,
                         poolIps = pIps,
-                        poolCidrs = pCidrs
+                        poolCidrs = pCidrs,
+                        poolCidrsByRegion = pByRegion
                     )
                 }
             }
@@ -1187,7 +1214,12 @@ class ScanForegroundService : Service() {
                     bearerToken = settings.getBearerToken()
                 )
                 if (status.poolCount > 0) {
-                    settings.savePoolContextCache(status.poolCount, status.poolIps, status.poolCidrs)
+                    settings.savePoolContextCache(
+                        status.poolCount,
+                        status.poolIps,
+                        status.poolCidrs,
+                        status.poolCidrsByRegion
+                    )
                 }
                 _queueStatusFlow.value = status
                 status
@@ -1224,7 +1256,12 @@ class ScanForegroundService : Service() {
                         settings.getBearerToken()
                     )
                     if (refreshed.poolCount > 0) {
-                        settings.savePoolContextCache(refreshed.poolCount, refreshed.poolIps, refreshed.poolCidrs)
+                        settings.savePoolContextCache(
+                            refreshed.poolCount,
+                            refreshed.poolIps,
+                            refreshed.poolCidrs,
+                            refreshed.poolCidrsByRegion
+                        )
                     }
                     _queueStatusFlow.value = refreshed
                 }

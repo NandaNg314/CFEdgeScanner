@@ -822,9 +822,159 @@ async function handleStatus(env) {
   });
 }
 
+const EU_ISO_SET = new Set([
+  "DE", "NL", "GB", "FR", "CH", "AT", "SE", "FI", "NO", "DK",
+  "PL", "IT", "ES", "IE", "BE", "CZ", "RO", "LV", "LT", "EE",
+  "LU", "PT", "GR", "HU", "BG", "SK", "SI", "HR", "IS",
+]);
+
+const REGION_BUCKET_KEYS = ["SG", "HK", "JP", "US", "KR", "TW", "EU"];
+const MAX_REGION_CIDRS = 120;
+
+const CN_NAME_TO_ISO = [
+  ["新加坡", "SG"],
+  ["香港", "HK"],
+  ["日本", "JP"],
+  ["美国", "US"],
+  ["韩国", "KR"],
+  ["台湾", "TW"],
+  ["德国", "DE"],
+  ["荷兰", "NL"],
+  ["英国", "GB"],
+  ["法国", "FR"],
+  ["瑞士", "CH"],
+  ["瑞典", "SE"],
+  ["芬兰", "FI"],
+  ["波兰", "PL"],
+  ["意大利", "IT"],
+  ["西班牙", "ES"],
+  ["欧洲", "EU"],
+];
+
+const IATA_COLO_TO_REGION = {
+  SIN: "SG",
+  HKG: "HK",
+  NRT: "JP",
+  KIX: "JP",
+  FUK: "JP",
+  OKA: "JP",
+  LAX: "US",
+  SJC: "US",
+  SEA: "US",
+  ORD: "US",
+  DFW: "US",
+  IAD: "US",
+  EWR: "US",
+  MIA: "US",
+  ATL: "US",
+  DEN: "US",
+  BOS: "US",
+  PHX: "US",
+  PDX: "US",
+  ICN: "KR",
+  TPE: "TW",
+  KHH: "TW",
+  FRA: "EU",
+  AMS: "EU",
+  LHR: "EU",
+  CDG: "EU",
+  ZRH: "EU",
+  VIE: "EU",
+  ARN: "EU",
+  HEL: "EU",
+  OSL: "EU",
+  CPH: "EU",
+  WAW: "EU",
+  MXP: "EU",
+  MAD: "EU",
+  DUB: "EU",
+  BRU: "EU",
+  PRG: "EU",
+  OTP: "EU",
+  RIX: "EU",
+  VNO: "EU",
+  TLL: "EU",
+};
+
+/**
+ * Map a 2-letter ISO country code into one of the 7 region buckets (SG/HK/JP/US/KR/TW/EU).
+ * 将 2 字母 ISO 国码映射到 7 个地区桶（SG/HK/JP/US/KR/TW/EU），其余返回 null。
+ * @param {string | null} iso
+ * @returns {string | null}
+ */
+function mapIsoToRegion(iso) {
+  if (!iso) return null;
+  let upper = iso.toUpperCase();
+  if (upper === "UK") upper = "GB";
+  if (upper === "EU") return "EU";
+  if (upper === "SG" || upper === "HK" || upper === "JP" || upper === "US" || upper === "KR" || upper === "TW") {
+    return upper;
+  }
+  if (EU_ISO_SET.has(upper)) return "EU";
+  return null;
+}
+
+/**
+ * Infer the region bucket from a pool remark using #cc=XX -> flag emoji -> Chinese name -> trailing IATA colo.
+ * 从节点备注中按 #cc=XX -> 国旗 Emoji -> 中文国名 -> 末尾 3 字母 IATA colo 顺序识别地区。
+ * @param {string} remark
+ * @returns {string | null}
+ */
+function inferRegionFromAddRemark(remark) {
+  if (typeof remark !== "string" || remark.length === 0) return null;
+
+  // 1. Explicit cc=XX tag.
+  const ccMatch = /\bcc=([A-Za-z]{2})\b/i.exec(remark);
+  if (ccMatch) {
+    const code = ccMatch[1].toUpperCase();
+    if (!EXCLUDED_COUNTRY_CODES.has(code)) {
+      const mapped = mapIsoToRegion(code);
+      if (mapped) return mapped;
+      return null;
+    }
+  }
+
+  // 2. Unicode flag emoji Regional Indicator codepoint pair.
+  const chars = Array.from(remark);
+  for (let i = 0; i + 1 < chars.length; i++) {
+    const cp1 = chars[i].codePointAt(0);
+    const cp2 = chars[i + 1].codePointAt(0);
+    if (
+      cp1 !== undefined && cp2 !== undefined &&
+      cp1 >= 0x1f1e6 && cp1 <= 0x1f1ff &&
+      cp2 >= 0x1f1e6 && cp2 <= 0x1f1ff
+    ) {
+      const iso = String.fromCharCode(cp1 - 0x1f1e6 + 65, cp2 - 0x1f1e6 + 65);
+      if (!EXCLUDED_COUNTRY_CODES.has(iso)) {
+        const mapped = mapIsoToRegion(iso);
+        if (mapped) return mapped;
+        return null;
+      }
+    }
+  }
+
+  // 3. Chinese country name fallback.
+  for (let i = 0; i < CN_NAME_TO_ISO.length; i++) {
+    const [label, iso] = CN_NAME_TO_ISO[i];
+    if (remark.includes(label)) {
+      return mapIsoToRegion(iso);
+    }
+  }
+
+  // 4. Trailing 3-letter Cloudflare IATA colo fallback.
+  const coloMatch = /\b([A-Z]{3})\s*$/.exec(remark);
+  if (coloMatch && Object.prototype.hasOwnProperty.call(IATA_COLO_TO_REGION, coloMatch[1])) {
+    return IATA_COLO_TO_REGION[coloMatch[1]];
+  }
+
+  return null;
+}
+
 /**
  * Handle GET /pool-context: read-only view of the live pool KV key (defaults to "ADD.txt")
- * alongside queue status so companion clients can label already-pooled nodes and expand active /24s.
+ * alongside queue status so companion clients can label already-pooled nodes and expand
+ * region-isolated active /24s without cross-region contamination.
+ * 处理 GET /pool-context：只读读取活跃池键值（默认 "ADD.txt"），返回去重 IP 与按地区分桶的 /24 种子段。
  * @param {Record<string, unknown>} env
  * @returns {Promise<Response>}
  */
@@ -842,6 +992,13 @@ async function handlePoolContext(env) {
   const poolIpSet = new Set();
   const poolCidrs = [];
   const poolCidrSet = new Set();
+  const poolCidrsByRegion = {};
+  const poolRegionSets = {};
+  for (let i = 0; i < REGION_BUCKET_KEYS.length; i++) {
+    const rk = REGION_BUCKET_KEYS[i];
+    poolCidrsByRegion[rk] = [];
+    poolRegionSets[rk] = new Set();
+  }
   let poolCount = 0;
 
   if (typeof rawAddText === "string" && rawAddText.length > 0) {
@@ -849,7 +1006,9 @@ async function handlePoolContext(env) {
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i].trim();
       if (!raw || raw.startsWith("#")) continue;
-      const mainPart = raw.split("#", 1)[0].trim();
+      const hashIdx = raw.indexOf("#");
+      const mainPart = (hashIdx === -1 ? raw : raw.slice(0, hashIdx)).trim();
+      const remark = hashIdx === -1 ? "" : raw.slice(hashIdx + 1).trim();
       if (!mainPart) continue;
       const ipPart = mainPart.split(":", 1)[0].trim();
       const ipInt = parseStrictIpv4ToInt(ipPart);
@@ -865,6 +1024,16 @@ async function handlePoolContext(env) {
         if (!poolCidrSet.has(cidr24) && poolCidrs.length < 300) {
           poolCidrSet.add(cidr24);
           poolCidrs.push(cidr24);
+        }
+        const regionKey = inferRegionFromAddRemark(remark);
+        if (
+          regionKey &&
+          poolRegionSets[regionKey] &&
+          !poolRegionSets[regionKey].has(cidr24) &&
+          poolCidrsByRegion[regionKey].length < MAX_REGION_CIDRS
+        ) {
+          poolRegionSets[regionKey].add(cidr24);
+          poolCidrsByRegion[regionKey].push(cidr24);
         }
       }
     }
@@ -883,6 +1052,7 @@ async function handlePoolContext(env) {
     pool_count: poolCount,
     pool_ips: poolIps,
     pool_cidrs: poolCidrs,
+    pool_cidrs_by_region: poolCidrsByRegion,
   });
 }
 

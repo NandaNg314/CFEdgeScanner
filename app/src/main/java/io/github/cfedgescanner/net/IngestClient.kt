@@ -238,7 +238,7 @@ class IngestClient {
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "CFEdgeScanner/1.2")
+                setRequestProperty("User-Agent", "CFEdgeScanner/1.3")
             }
             connRef.set(connection)
             OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
@@ -374,6 +374,20 @@ class IngestClient {
             val poolCidrs = (obj["pool_cidrs"] as? List<*>)
                 ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
                 .orEmpty()
+            val poolCidrsByRegion = HashMap<String, List<String>>()
+            val byRegionObj = obj.objectOrNull("pool_cidrs_by_region", "poolCidrsByRegion")
+            if (byRegionObj != null) {
+                for ((regionKey, rawList) in byRegionObj) {
+                    val normKey = regionKey.trim().uppercase()
+                    if (normKey.isEmpty()) continue
+                    val cidrs = (rawList as? List<*>)
+                        ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
+                        .orEmpty()
+                    if (cidrs.isNotEmpty()) {
+                        poolCidrsByRegion[normKey] = cidrs
+                    }
+                }
+            }
 
             return QueueStatus(
                 configured = true,
@@ -384,7 +398,8 @@ class IngestClient {
                 checkedAt = System.currentTimeMillis(),
                 poolCount = poolCount.coerceAtLeast(0),
                 poolIps = poolIps,
-                poolCidrs = poolCidrs
+                poolCidrs = poolCidrs,
+                poolCidrsByRegion = poolCidrsByRegion
             )
         }
 

@@ -50,9 +50,13 @@ class EdgeProbeEngine {
     private val defaultSslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
     private val defaultHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
     private val proxyCheckCache = ConcurrentHashMap<String, ProxyCheckInfo>()
+    private val proxyCheckPrefixCache = ConcurrentHashMap<String, ProxyCheckInfo>()
 
     @Volatile
     private var proxyCheckCooldownUntilMs: Long = 0L
+
+    @Volatile
+    private var lastProxyCheckKeyHash: Int = 0
 
     /**
      * Resolves local device public IPv4 to detect and block self-exit false positives.
@@ -448,7 +452,9 @@ class EdgeProbeEngine {
 
     /**
      * Secondary HTTPS purity lookup via proxycheck.io/v2 for IPv6 exits (where IPPure omits fraudScore)
-     * or hits whose IPPure probe timed out. Includes in-memory cache and 30-min rate-limit cooldown.
+     * or hits whose IPPure probe timed out. Reuses /64 and mother-host (ingress /24 + exit /48)
+     * prefix cache to save ~80% quota, supports optional API key (1,000/day free), and enforces
+     * a 30-min rate-limit cooldown.
      */
     suspend fun enrichWithProxyCheck(
         ingressIp: String,
@@ -456,34 +462,64 @@ class EdgeProbeEngine {
         existingIsResidential: Boolean,
         existingCountry: String,
         existingAsn: Int,
-        existingOrg: String
+        existingOrg: String,
+        proxyCheckApiKey: String = ""
     ): ProxyCheckScoredResult? = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
+        val cleanKey = proxyCheckApiKey.trim()
+        val keyHash = cleanKey.hashCode()
+        if (keyHash != lastProxyCheckKeyHash) {
+            lastProxyCheckKeyHash = keyHash
+            proxyCheckCooldownUntilMs = 0L
+        }
+
         val now = System.currentTimeMillis()
         val cleanExit = exitIp.trim()
         val cleanIngress = ingressIp.trim()
-        val queryIps = ArrayList<String>(2)
-        if (cleanExit.isNotEmpty()) queryIps.add(cleanExit)
-        if (cleanIngress.isNotEmpty() && !cleanIngress.equals(cleanExit, ignoreCase = true)) {
-            queryIps.add(cleanIngress)
-        }
-        if (queryIps.isEmpty()) return@withContext null
+        val exitV6P64 = if (cleanExit.isNotEmpty()) ProbeParser.ipv6PrefixKey(cleanExit, 4) else null
+        val exitV6P48 = if (cleanExit.isNotEmpty()) ProbeParser.ipv6PrefixKey(cleanExit, 3) else null
+        val ingress24 = if (cleanIngress.isNotEmpty()) ProbeParser.ipv4Slash24Key(cleanIngress) else null
+        val motherHostKey = if (ingress24 != null && exitV6P48 != null) "mhost:$ingress24:$exitV6P48" else null
 
-        val missing = queryIps.filter { !proxyCheckCache.containsKey(it) }
+        fun lookupExitCached(): ProxyCheckInfo? {
+            if (cleanExit.isEmpty()) return null
+            proxyCheckCache[cleanExit]?.let { return it }
+            exitV6P64?.let { k -> proxyCheckPrefixCache[k]?.let { return it } }
+            motherHostKey?.let { k -> proxyCheckPrefixCache[k]?.let { return it } }
+            return null
+        }
+
+        val cachedExitBefore = lookupExitCached()
+        val cachedIngressBefore = if (cleanIngress.isNotEmpty()) proxyCheckCache[cleanIngress] else null
+
+        val missing = ArrayList<String>(2)
+        if (cleanExit.isNotEmpty() && cachedExitBefore == null) {
+            missing.add(cleanExit)
+        }
+        if (cleanIngress.isNotEmpty() && !cleanIngress.equals(cleanExit, ignoreCase = true) && cachedIngressBefore == null) {
+            missing.add(cleanIngress)
+        }
+
         if (missing.isNotEmpty() && now >= proxyCheckCooldownUntilMs) {
             withTimeoutOrNull(PROXYCHECK_DEADLINE_MS) {
-                val fetched = fetchProxyCheckBatch(missing)
+                val fetched = fetchProxyCheckBatch(missing, cleanKey)
                 if (fetched == null) {
                     proxyCheckCooldownUntilMs = System.currentTimeMillis() + PROXYCHECK_COOLDOWN_MS
                 } else {
                     for ((ip, info) in fetched) {
                         proxyCheckCache[ip] = info
+                        if (ip.equals(cleanExit, ignoreCase = true)) {
+                            exitV6P64?.let { proxyCheckPrefixCache.putIfAbsent(it, info) }
+                            motherHostKey?.let { proxyCheckPrefixCache.putIfAbsent(it, info) }
+                        } else {
+                            ProbeParser.ipv6PrefixKey(ip, 4)?.let { proxyCheckPrefixCache.putIfAbsent(it, info) }
+                        }
                     }
                 }
             }
         }
 
-        val exitInfo = if (cleanExit.isNotEmpty()) proxyCheckCache[cleanExit] else null
+        val exitInfo = lookupExitCached()
         val ingressInfo = if (cleanIngress.isNotEmpty()) proxyCheckCache[cleanIngress] else null
         ProbeParser.computeProxyCheckScoring(
             exitIp = cleanExit,
@@ -497,14 +533,19 @@ class EdgeProbeEngine {
         )
     }
 
-    private suspend fun fetchProxyCheckBatch(ips: List<String>): Map<String, ProxyCheckInfo>? {
+    private suspend fun fetchProxyCheckBatch(ips: List<String>, apiKey: String = ""): Map<String, ProxyCheckInfo>? {
         val connRef = AtomicReference<HttpURLConnection?>(null)
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
             runCatching { connRef.get()?.disconnect() }
         }
         return try {
             val formBody = "ips=" + URLEncoder.encode(ips.joinToString(","), "UTF-8")
-            val conn = (URL(PROXYCHECK_URL).openConnection() as HttpURLConnection).apply {
+            val targetUrl = if (apiKey.isNotEmpty() && ProbeParser.isSafeBearerToken(apiKey)) {
+                "$PROXYCHECK_URL&key=" + URLEncoder.encode(apiKey, "UTF-8")
+            } else {
+                PROXYCHECK_URL
+            }
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 instanceFollowRedirects = false
