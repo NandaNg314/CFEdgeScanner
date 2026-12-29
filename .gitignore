@@ -11,11 +11,8 @@ captures/
 *.dex
 *.class
 
-# Root module build outputs (NEVER commit personal ZIP or compiled binaries)
-module/dist/
-module/template/bin/
-module/daemon/*.exe
-module/daemon/cfedge-daemon*
+# Local archived Root module (delisted from public GitHub repo)
+/module/
 
 # Local environment & IDE
 local.properties
