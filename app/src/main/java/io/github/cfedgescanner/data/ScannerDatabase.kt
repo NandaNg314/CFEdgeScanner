@@ -389,6 +389,20 @@ class ScannerDatabase private constructor(context: Context) :
         }
     }
 
+    /**
+     * Automatically clears previously synced or rejected hits before a fresh scan
+     * while preserving valid unuploaded hits.
+     */
+    fun pruneStaleResultsBeforeNewScan() {
+        synchronized(dbLock) {
+            writableDatabase.delete(
+                "scan_results",
+                "uploaded = 1 OR is_self_exit = 1 OR cf_shield_blocked = 1",
+                null
+            )
+        }
+    }
+
     // endregion
 
     companion object {

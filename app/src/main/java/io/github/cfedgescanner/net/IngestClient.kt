@@ -128,7 +128,8 @@ class IngestClient {
         onlyResidential: Boolean,
         regionId: String,
         maxTlsMs: Int = ProbeParser.DEFAULT_MAX_TLS_MS,
-        inPoolIps: Set<String> = emptySet()
+        inPoolIps: Set<String> = emptySet(),
+        maxCleanRisk: Int = ProbeParser.DEFAULT_MAX_UPLOAD_RISK
     ): UploadReport = withContext(Dispatchers.IO) {
         val baseUrl = workerUrl.trim().trimEnd('/')
         val token = bearerToken.trim()
@@ -147,7 +148,8 @@ class IngestClient {
             onlyClean = onlyClean,
             onlyResidential = onlyResidential,
             maxTlsMs = maxTlsMs,
-            inPoolIps = inPoolIps
+            inPoolIps = inPoolIps,
+            maxCleanRisk = maxCleanRisk
         )
         val eligible = filterResult.eligible
         if (eligible.isEmpty()) {

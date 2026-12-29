@@ -78,10 +78,13 @@ data class ScanConfig(
     val includeCfOfficial: Boolean = false,
     val maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
     val enableCfShield: Boolean = false,
-    val proxyCheckApiKey: String = ""
+    val proxyCheckApiKey: String = "",
+    val maxUploadRisk: Int = DEFAULT_MAX_UPLOAD_RISK,
+    val strictRegionMatch: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MAX_TLS_MS = 1200
+        const val DEFAULT_MAX_UPLOAD_RISK = 30
     }
 }
 
@@ -132,6 +135,7 @@ data class ScanProgress(
     val selfExitBlockedCount: Int = 0,
     val cfShieldBlockedCount: Int = 0,
     val slowSkippedCount: Int = 0,
+    val regionMismatchSkippedCount: Int = 0,
     val unknownRiskCount: Int = 0,
     val maxTlsMs: Int = ScanConfig.DEFAULT_MAX_TLS_MS,
     val ratePerSec: Double = 0.0,
@@ -175,7 +179,9 @@ data class ImportConfigResult(
     val includeCfOfficial: Boolean? = null,
     val maxTlsMs: Int? = null,
     val proxyCheckKey: String? = null,
-    val onlyCleanUpload: Boolean? = null
+    val onlyCleanUpload: Boolean? = null,
+    val maxUploadRisk: Int? = null,
+    val strictRegionMatch: Boolean? = null
 )
 
 data class CheckpointState(

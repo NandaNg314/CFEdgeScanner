@@ -194,7 +194,10 @@ class ScanForegroundService : Service() {
             val selfExitBlocked = AtomicInteger(loadedCheckpoint?.selfExitBlockedCount ?: 0)
             val cfShieldBlockedCount = AtomicInteger(0)
             val slowSkipped = AtomicInteger(0)
+            val regionMismatchSkipped = AtomicInteger(0)
             val unknownRiskCount = AtomicInteger(0)
+            val targetCountryCodes = PresetCatalog.findById(effectiveRegion).countryCodes
+                .map { it.uppercase() }.toSet()
             val hitTargetReached = AtomicBoolean(false)
             val isUploadPhase = AtomicBoolean(false)
             val scanStartMs = AtomicLong(System.currentTimeMillis())
@@ -264,6 +267,7 @@ class ScanForegroundService : Service() {
                     selfExitBlockedCount = selfExitBlocked.get(),
                     cfShieldBlockedCount = cfShieldBlockedCount.get(),
                     slowSkippedCount = slowSkipped.get(),
+                    regionMismatchSkippedCount = regionMismatchSkipped.get(),
                     unknownRiskCount = unknownRiskCount.get(),
                     maxTlsMs = maxTlsMs,
                     ratePerSec = if (phase == ScanPhase.SCANNING) computeRatePerSec() else 0.0,
@@ -324,6 +328,8 @@ class ScanForegroundService : Service() {
                     )
                 } else {
                     database.clearCheckpoint()
+                    database.pruneStaleResultsBeforeNewScan()
+                    _hitsFlow.value = database.getAllResults(maxTlsMs)
                     val endpoints = buildInitialWorkList(
                         config = config,
                         regionId = effectiveRegion,
@@ -478,6 +484,15 @@ class ScanForegroundService : Service() {
                                                 }
                                             }
 
+                                            val matchesRegion = ProbeParser.isTargetRegionExitMatch(
+                                                realCountry = realCountry,
+                                                targetCountries = targetCountryCodes
+                                            )
+                                            if (!isSelfExit && !matchesRegion && config.strictRegionMatch) {
+                                                regionMismatchSkipped.incrementAndGet()
+                                                continue
+                                            }
+
                                             val isNewDiscovery = ep.ip !in feedIpsSnapshot &&
                                                 !IpFilter.isCloudflareOfficial(ep.ip)
 
@@ -531,7 +546,8 @@ class ScanForegroundService : Service() {
                                                 // Smart hot-/24 deep-dive at front of deque (independent budget!):
                                                 // - 1st hit in /24 -> +12 (Gentle) or +48 (Normal) random neighbors
                                                 // - 2nd distinct hit IP in /24 (Normal) -> sweep remaining full /24!
-                                                if (!hit.isCfOfficial && deepDiveAddedCount.get() < deepDiveBudget) {
+                                                // Never deep-dive cross-country /24 subnets outside the selected region.
+                                                if (!hit.isCfOfficial && matchesRegion && deepDiveAddedCount.get() < deepDiveBudget) {
                                                     val ipLong = IpFilter.parseIpv4ToLong(ep.ip)
                                                     if (ipLong != null) {
                                                         val subnet24 = ipLong ushr 8
@@ -914,7 +930,8 @@ class ScanForegroundService : Service() {
             onlyResidential = config.onlyResidentialUpload,
             regionId = regionId,
             maxTlsMs = config.maxTlsMs,
-            inPoolIps = inPoolIps
+            inPoolIps = inPoolIps,
+            maxCleanRisk = config.maxUploadRisk
         )
         if (report.uploadedEndpoints.isNotEmpty()) {
             database.markUploaded(report.uploadedEndpoints)
@@ -1198,6 +1215,7 @@ class ScanForegroundService : Service() {
                     selfExitBlockedCount = 0,
                     cfShieldBlockedCount = 0,
                     slowSkippedCount = 0,
+                    regionMismatchSkippedCount = 0,
                     unknownRiskCount = 0,
                     hasCheckpoint = false,
                     batteryPaused = false,
@@ -1244,7 +1262,8 @@ class ScanForegroundService : Service() {
                     onlyResidential = settings.isOnlyResidentialUpload(),
                     regionId = settings.getSelectedRegionId(),
                     maxTlsMs = maxTlsMs,
-                    inPoolIps = inPoolIps
+                    inPoolIps = inPoolIps,
+                    maxCleanRisk = settings.getMaxUploadRisk()
                 )
                 if (report.uploadedEndpoints.isNotEmpty()) {
                     db.markUploaded(report.uploadedEndpoints)

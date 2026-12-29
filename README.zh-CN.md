@@ -17,11 +17,11 @@
 
 </div>
 
-## 下载（v1.3.1）
+## 下载（v1.3.2）
 
 | 文件 | 说明 |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.1.apk` | 原生安卓 App（约 2.2 MB，Android 8.0+，纯净通用默认配置） |
+| `CFEdgeScanner-oss-v1.3.2.apk` | 原生安卓 App（约 2.2 MB，Android 8.0+，纯净通用默认配置） |
 | `SHA256SUMS.txt` | 发布 APK 的 SHA-256 校验值 |
 
 前往 [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest) 下载最新版本。
@@ -59,7 +59,11 @@
 
 ## 核心特性
 
-- **v1.3.1 更新亮点**：
+- **v1.3.2 更新亮点**：
+  - **收紧洁净上传默认阈值（`R≤30`，可自由调节）**：默认阈值从 `R≤60` 收紧至 **`R≤30`**（仅绿标纯净节点），支持在设置页或 JSON 导入（`maxUploadRisk`）中按 `0–100` 自定义（如 `20`）。
+  - **严格匹配目标地区真实出口**：默认开启 `strictRegionMatch`，自动过滤非目标地区跨国出口（如借道 `SIN` 的 `MY`/`US`），且严禁对非本区出口触发同 `/24` 扩扫；同时从 `SG` 预设中移除跨国同 ASN 的 `AS149440`。
+  - **新开扫描自动清理旧残余**：开始新扫描（非续扫断点）时自动清理已上传、假出口及 CF 盾拦截的历史条目，保留未上传有效节点。
+- **v1.3.1 既有特性**：
   - **IPv6 `/64` 与同母鸡 `/48` 前缀纯净度缓存**：同一 `/64` 出口或同一 `(入站 /24, 出口 /48)` 母鸡池的随机后缀 IPv6 自动复用 `proxycheck.io/v2` 评分，大幅节省约 80% 查询配额。
   - **可选加密 `ProxyCheck API Key` 支持**：设置页与 JSON 导入（`proxyCheckKey`）均严格存入 `EncryptedSharedPreferences`，免费 Key 可将日额度提至 1,000 次/天；JSON 导入同时支持 `onlyCleanUpload`，并修复 Android 14+ 电池状态广播 `RECEIVER_EXPORTED` 注册警告。
   - **按地区隔离活跃池种子（`pool_cidrs_by_region`）**：`GET /pool-context` 按地区（`SG`/`HK`/`JP`/`US`/`KR`/`TW`/`EU`）分桶返回活跃 `/24` 段，单区扫描绝不再混入其他国家的活跃段；未标国码的 `ANY` 全球公开源仅在地区源稀缺（`< 40` 条）时限量兜底。

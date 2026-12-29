@@ -55,6 +55,7 @@
     <string name="error_no_candidates">未解析到可扫描的公网 IP 候选（可能均在冷却期或排除段内）。</string>
     <string name="self_ip_banner_format">本机出口：%1$s（已拦截假出口 %2$d 个）</string>
     <string name="status_slow_skipped_suffix">已跳过高延迟 %1$d 个（&gt;%2$d ms）</string>
+    <string name="status_region_mismatch_suffix">已过滤非本区出口 %1$d 个</string>
     <string name="status_unknown_risk_suffix">风险未知 %1$d 个（R--）</string>
     <string name="status_new_discovery_suffix">新发现 %1$d 个</string>
     <string name="status_cf_shield_suffix">CF盾拦截 %1$d 个</string>
@@ -66,7 +67,7 @@
     <string name="queue_status_online_with_pool">线上池：%1$d · 队列：%2$d · 消费：%3$s</string>
     <string name="queue_status_error">Worker 暂不可达：%1$s</string>
     <string name="queue_never_consumed">暂无</string>
-    <string name="switch_only_clean">仅上传洁净 (R≤60)</string>
+    <string name="switch_only_clean">仅上传洁净 (R≤%1$d)</string>
     <string name="switch_only_residential">仅上传真家宽</string>
     <string name="switch_auto_upload">扫完自动上传</string>
     <string name="action_upload">一键上传</string>
@@ -90,7 +91,7 @@
     <string name="filter_summary_with_ipv6">可上传：%1$d（含 %2$d 个 IPv6）</string>
     <string name="filter_summary_with_ipv6_skipped">可上传：%1$d（含 %2$d 个 IPv6）· 已跳过：%3$s</string>
     <string name="filter_reason_unknown_risk">%1$d 个 R--</string>
-    <string name="filter_reason_high_risk">%1$d 个 R&gt;60</string>
+    <string name="filter_reason_high_risk">%1$d 个 R&gt;%2$d</string>
     <string name="filter_reason_slow">%1$d 个高延迟</string>
     <string name="filter_reason_non_res">%1$d 个非真家宽</string>
     <string name="filter_reason_cf">%1$d 个 CF 官方</string>
@@ -156,8 +157,11 @@
     <string name="hint_expect_header">例如 /login</string>
     <string name="label_max_tls_ms">TLS 握手延迟上限 (ms)</string>
     <string name="hint_max_tls_ms">200–5000 ms（默认 1200）。超阈节点在早停计数和默认上传前拦截。</string>
+    <string name="label_max_upload_risk">洁净上传风险上限 (R)</string>
+    <string name="hint_max_upload_risk">0–100（默认 30，仅上传绿标纯净节点；越小越严，如 20）。</string>
     <string name="switch_ws_probe">启用 RFC 6455 WebSocket 握手校验（默认开启）</string>
     <string name="switch_cf_shield">启用 CF Turnstile 盾校验（拦截被盾脏出口）</string>
+    <string name="switch_strict_region">严格匹配目标地区真实出口（自动过滤跨国广播/邻国机房）</string>
     <string name="switch_include_cf_official">包含 CF 官方优选段（仅本地自用/导出，不上传队列）</string>
 
     <string name="settings_section_ports">正常档多端口选择</string>

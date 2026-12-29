@@ -36,7 +36,7 @@ object PresetCatalog {
         RegionPreset(
             id = REGION_SG,
             code = "SG",
-            idcAsns = listOf(61112, 149440, 38136, 59253, 212336, 215859, 209554, 138997, 7473),
+            idcAsns = listOf(61112, 212336, 38136, 59253, 215859, 135598, 63473, 138997, 7473),
             residentialAsns = listOf(3758, 4657, 55430, 4773, 17547, 9506, 18106),
             countryCodes = setOf("SG"),
             seedCidrs = listOf("8.219.185.0/24", "45.77.33.0/24", "43.134.62.0/24", "5.223.93.0/24")

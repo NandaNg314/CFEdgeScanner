@@ -55,6 +55,7 @@
     <string name="error_no_candidates">No scannable public IP candidates found.</string>
     <string name="self_ip_banner_format">Self IP: %1$s (blocked %2$d self-exit)</string>
     <string name="status_slow_skipped_suffix">skipped %1$d slow (&gt;%2$d ms)</string>
+    <string name="status_region_mismatch_suffix">filtered %1$d non-target exits</string>
     <string name="status_unknown_risk_suffix">%1$d unknown risk (R--)</string>
     <string name="status_new_discovery_suffix">%1$d new</string>
     <string name="status_cf_shield_suffix">%1$d CF-blocked</string>
@@ -66,7 +67,7 @@
     <string name="queue_status_online_with_pool">Live pool: %1$d · Queue: %2$d · Consumed: %3$s</string>
     <string name="queue_status_error">Worker unreachable: %1$s</string>
     <string name="queue_never_consumed">None</string>
-    <string name="switch_only_clean">Clean only (R≤60)</string>
+    <string name="switch_only_clean">Clean only (R≤%1$d)</string>
     <string name="switch_only_residential">True residential only</string>
     <string name="switch_auto_upload">Auto upload after scan</string>
     <string name="action_upload">Upload</string>
@@ -90,7 +91,7 @@
     <string name="filter_summary_with_ipv6">Eligible: %1$d (incl. %2$d IPv6)</string>
     <string name="filter_summary_with_ipv6_skipped">Eligible: %1$d (incl. %2$d IPv6) · Skipped: %3$s</string>
     <string name="filter_reason_unknown_risk">%1$d R--</string>
-    <string name="filter_reason_high_risk">%1$d R&gt;60</string>
+    <string name="filter_reason_high_risk">%1$d R&gt;%2$d</string>
     <string name="filter_reason_slow">%1$d slow</string>
     <string name="filter_reason_non_res">%1$d non-res</string>
     <string name="filter_reason_cf">%1$d CF</string>
@@ -156,8 +157,11 @@
     <string name="hint_expect_header">e.g. /login</string>
     <string name="label_max_tls_ms">Max TLS Latency (ms)</string>
     <string name="hint_max_tls_ms">200–5000 ms (default 1200). Slower nodes are skipped before early-stop and upload.</string>
+    <string name="label_max_upload_risk">Max Clean Upload Risk (R)</string>
+    <string name="hint_max_upload_risk">0–100 (default 30 = green clean tier; lower is stricter, e.g. 20).</string>
     <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade (default on)</string>
     <string name="switch_cf_shield">Verify CF Turnstile shield (blocks mitigated exits)</string>
+    <string name="switch_strict_region">Strictly match target region exit country (filters cross-country nodes)</string>
     <string name="switch_include_cf_official">Include CF official ranges (local/export only, skipped on upload)</string>
 
     <string name="settings_section_ports">Normal Profile Ports</string>

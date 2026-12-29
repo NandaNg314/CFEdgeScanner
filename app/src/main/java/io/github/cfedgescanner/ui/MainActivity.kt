@@ -112,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         suppressUiCallbacks = true
         binding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
+        binding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
         binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
         binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
         suppressUiCallbacks = false
@@ -219,6 +220,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupSyncControls() {
         suppressUiCallbacks = true
         binding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
+        binding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
         binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
         binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
         suppressUiCallbacks = false
@@ -365,6 +367,11 @@ class MainActivity : AppCompatActivity() {
                     getString(R.string.status_slow_skipped_suffix, progress.slowSkippedCount, progress.maxTlsMs)
                 )
             }
+            if (progress.regionMismatchSkippedCount > 0) {
+                append(" · ").append(
+                    getString(R.string.status_region_mismatch_suffix, progress.regionMismatchSkippedCount)
+                )
+            }
             if (progress.unknownRiskCount > 0) {
                 append(" · ").append(
                     getString(R.string.status_unknown_risk_suffix, progress.unknownRiskCount)
@@ -439,7 +446,8 @@ class MainActivity : AppCompatActivity() {
             onlyClean = settings.isOnlyCleanUpload(),
             onlyResidential = settings.isOnlyResidentialUpload(),
             maxTlsMs = settings.getMaxTlsMs(),
-            inPoolIps = currentInPoolIps()
+            inPoolIps = currentInPoolIps(),
+            maxCleanRisk = settings.getMaxUploadRisk()
         )
         binding.tvFilterSummary.visibility = View.VISIBLE
         binding.tvFilterSummary.text = when {
@@ -464,7 +472,9 @@ class MainActivity : AppCompatActivity() {
         if (stats.skippedCfShield > 0) reasons.add(getString(R.string.filter_reason_cf_shield, stats.skippedCfShield))
         if (stats.skippedInPool > 0) reasons.add(getString(R.string.filter_reason_in_pool, stats.skippedInPool))
         if (stats.skippedUnknownRisk > 0) reasons.add(getString(R.string.filter_reason_unknown_risk, stats.skippedUnknownRisk))
-        if (stats.skippedHighRisk > 0) reasons.add(getString(R.string.filter_reason_high_risk, stats.skippedHighRisk))
+        if (stats.skippedHighRisk > 0) {
+            reasons.add(getString(R.string.filter_reason_high_risk, stats.skippedHighRisk, settings.getMaxUploadRisk()))
+        }
         if (stats.skippedSlow > 0) reasons.add(getString(R.string.filter_reason_slow, stats.skippedSlow))
         if (stats.skippedNonResidential > 0) reasons.add(getString(R.string.filter_reason_non_res, stats.skippedNonResidential))
         if (stats.skippedCfOfficial > 0) reasons.add(getString(R.string.filter_reason_cf, stats.skippedCfOfficial))
@@ -587,7 +597,8 @@ class MainActivity : AppCompatActivity() {
             onlyClean = settings.isOnlyCleanUpload(),
             onlyResidential = settings.isOnlyResidentialUpload(),
             maxTlsMs = maxTlsMs,
-            inPoolIps = currentInPoolIps()
+            inPoolIps = currentInPoolIps(),
+            maxCleanRisk = settings.getMaxUploadRisk()
         )
         val eligible = filterResult.eligible
         if (eligible.isEmpty()) {

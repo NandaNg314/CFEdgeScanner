@@ -491,6 +491,49 @@ class ProbeParserTest {
         assertEquals(1, res.skippedInPool)
     }
 
+    @Test
+    fun enforcesStrictR30DefaultAndRegionExitMatchAndJsonImport() {
+        assertEquals(30, ProbeParser.DEFAULT_MAX_UPLOAD_RISK)
+        assertEquals(30, ProbeParser.normalizeMaxUploadRisk(null))
+        assertEquals(0, ProbeParser.normalizeMaxUploadRisk(-5))
+        assertEquals(100, ProbeParser.normalizeMaxUploadRisk(250))
+
+        val r20 = makeHit("45.77.30.1", 443, tlsMs = 150, fraud = 20, res = false, bcast = false, cc = "SG")
+        val r30 = makeHit("45.77.30.2", 443, tlsMs = 160, fraud = 30, res = false, bcast = false, cc = "SG")
+        val r33 = makeHit("45.77.30.3", 443, tlsMs = 170, fraud = 33, res = false, bcast = false, cc = "SG")
+
+        val defRes = ProbeParser.filterHitsWithStats(
+            hits = listOf(r20, r30, r33),
+            onlyClean = true,
+            onlyResidential = false,
+            maxTlsMs = 1200
+        )
+        assertEquals(listOf("45.77.30.1:443", "45.77.30.2:443"), defRes.eligible.map { it.endpoint })
+        assertEquals(1, defRes.skippedHighRisk)
+
+        val strict20 = ProbeParser.filterHitsWithStats(
+            hits = listOf(r20, r30, r33),
+            onlyClean = true,
+            onlyResidential = false,
+            maxTlsMs = 1200,
+            maxCleanRisk = 20
+        )
+        assertEquals(listOf("45.77.30.1:443"), strict20.eligible.map { it.endpoint })
+        assertEquals(2, strict20.skippedHighRisk)
+
+        // Region exit country filter
+        assertFalse(ProbeParser.isTargetRegionExitMatch("MY", setOf("SG")))
+        assertFalse(ProbeParser.isTargetRegionExitMatch("US", setOf("SG")))
+        assertTrue(ProbeParser.isTargetRegionExitMatch("sg", setOf("SG")))
+        assertTrue(ProbeParser.isTargetRegionExitMatch("US", emptySet()))
+        assertTrue(ProbeParser.isTargetRegionExitMatch("", setOf("SG")))
+
+        val imp = ProbeParser.parseImportConfigJson("""{"maxUploadRisk":20,"strictRegionMatch":true}""")
+        assertNotNull(imp)
+        assertEquals(20, imp!!.maxUploadRisk)
+        assertEquals(true, imp.strictRegionMatch)
+    }
+
     private fun makeHit(
         ip: String,
         port: Int,

@@ -224,6 +224,19 @@ class SecureSettingsStore private constructor(context: Context) {
         prefs.edit().putInt(KEY_MAX_TLS_MS, ProbeParser.normalizeMaxTlsMs(maxTlsMs)).apply()
     }
 
+    fun getMaxUploadRisk(): Int =
+        ProbeParser.normalizeMaxUploadRisk(prefs.getInt(KEY_MAX_UPLOAD_RISK, ProbeParser.DEFAULT_MAX_UPLOAD_RISK))
+
+    fun setMaxUploadRisk(maxRisk: Int) {
+        prefs.edit().putInt(KEY_MAX_UPLOAD_RISK, ProbeParser.normalizeMaxUploadRisk(maxRisk)).apply()
+    }
+
+    fun isStrictRegionMatch(): Boolean = prefs.getBoolean(KEY_STRICT_REGION_MATCH, true)
+
+    fun setStrictRegionMatch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STRICT_REGION_MATCH, enabled).apply()
+    }
+
     fun getNormalPorts(): List<Int> {
         val raw = prefs.getString(KEY_NORMAL_PORTS, PresetCatalog.DEFAULT_NORMAL_PORTS.joinToString(","))
             .orEmpty()
@@ -392,6 +405,12 @@ class SecureSettingsStore private constructor(context: Context) {
         if (parsed.maxTlsMs != null) {
             setMaxTlsMs(parsed.maxTlsMs)
         }
+        if (parsed.maxUploadRisk != null) {
+            setMaxUploadRisk(parsed.maxUploadRisk)
+        }
+        if (parsed.strictRegionMatch != null) {
+            setStrictRegionMatch(parsed.strictRegionMatch)
+        }
         return credSaved
     }
 
@@ -413,7 +432,9 @@ class SecureSettingsStore private constructor(context: Context) {
         includeCfOfficial = isIncludeCfOfficial(),
         maxTlsMs = getMaxTlsMs(),
         enableCfShield = isCfShieldEnabled(),
-        proxyCheckApiKey = getProxyCheckApiKey()
+        proxyCheckApiKey = getProxyCheckApiKey(),
+        maxUploadRisk = getMaxUploadRisk(),
+        strictRegionMatch = isStrictRegionMatch()
     )
 
     companion object {
@@ -429,6 +450,8 @@ class SecureSettingsStore private constructor(context: Context) {
         private const val KEY_EXPECT_HEADER = "expect_header"
         private const val KEY_ENABLE_WS_PROBE_V120 = "enable_ws_probe_v120"
         private const val KEY_MAX_TLS_MS = "max_tls_ms"
+        private const val KEY_MAX_UPLOAD_RISK = "max_upload_risk"
+        private const val KEY_STRICT_REGION_MATCH = "strict_region_match"
         private const val KEY_NORMAL_PORTS = "normal_ports"
         private const val KEY_CUSTOM_TARGETS = "custom_raw_targets"
         private const val KEY_ONLY_CLEAN_UPLOAD = "only_clean_upload"

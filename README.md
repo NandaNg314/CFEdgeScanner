@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.3.1)
+## Download (v1.3.2)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.1.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.2.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -59,7 +59,11 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.3.1**:
+- **What's New in v1.3.2**:
+  - **Stricter Clean Upload Threshold (`R≤30` Default, Configurable)**: Tightened default clean upload cap from `R≤60` to `R≤30` (green clean tier only), customizable (`0–100`) in Settings or via JSON import (`maxUploadRisk`).
+  - **Strict Target-Region Exit Filter & Safe Deep-Dive**: Enabled by default (`strictRegionMatch`), drops cross-country exit hits (e.g., `MY`/`US` routed via `colo=SIN`) before saving, early-stop counting, or `/24` deep-dive expansion; removes cross-country `AS149440` from the `SG` preset.
+  - **Auto-Prune Stale Hits on New Scan**: Starting a fresh scan automatically clears previously synced, self-exit, and CF-blocked rows while preserving valid unuploaded hits.
+- **v1.3.1 Highlights**:
   - **IPv6 `/64` & Mother-Host `/48` Purity Prefix Cache**: Reuses `proxycheck.io/v2` scoring across randomized IPv6 suffixes sharing the same `/64` exit subnet or same `(ingress /24, exit /48)` mother-host pool (~80% fewer quota calls).
   - **Optional Encrypted `proxyCheckKey` Support**: Store a free `proxycheck.io` API key strictly in `EncryptedSharedPreferences` (Settings UI or JSON import `proxyCheckKey`) to raise daily IPv6 purity quota from ~100 to 1,000 queries/day. Also supports `onlyCleanUpload` in JSON import and fixes Android 14+ `RECEIVER_EXPORTED` battery broadcast registration.
   - **Region-Isolated Pool Seeds (`pool_cidrs_by_region`)**: `GET /pool-context` now buckets active `/24` seeds by region (`SG`/`HK`/`JP`/`US`/`KR`/`TW`/`EU`) so regional scans never pull unrelated countries' `/24` ranges, and untagged `ANY` public feeds are only used as a small fallback when regional feeds are sparse (`< 40`).

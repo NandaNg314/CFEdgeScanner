@@ -68,8 +68,10 @@ class SettingsActivity : AppCompatActivity() {
         binding.etExpectStatus.setText(settings.getExpectStatus().toString())
         binding.etExpectHeader.setText(settings.getExpectHeader())
         binding.etMaxTlsMs.setText(settings.getMaxTlsMs().toString())
+        binding.etMaxUploadRisk.setText(settings.getMaxUploadRisk().toString())
         binding.switchWsProbe.isChecked = settings.isWsProbeEnabled()
         binding.switchCfShield.isChecked = settings.isCfShieldEnabled()
+        binding.switchStrictRegion.isChecked = settings.isStrictRegionMatch()
         binding.switchIncludeCfOfficial.isChecked = settings.isIncludeCfOfficial()
 
         val ports = settings.getNormalPorts().toSet()
@@ -196,8 +198,13 @@ class SettingsActivity : AppCompatActivity() {
         val normalizedMaxTls = ProbeParser.normalizeMaxTlsMs(rawMaxTls)
         settings.setMaxTlsMs(normalizedMaxTls)
         binding.etMaxTlsMs.setText(normalizedMaxTls.toString())
+        val rawMaxRisk = binding.etMaxUploadRisk.text?.toString()?.trim()?.toIntOrNull()
+        val normalizedMaxRisk = ProbeParser.normalizeMaxUploadRisk(rawMaxRisk)
+        settings.setMaxUploadRisk(normalizedMaxRisk)
+        binding.etMaxUploadRisk.setText(normalizedMaxRisk.toString())
         settings.setWsProbeEnabled(binding.switchWsProbe.isChecked)
         settings.setCfShieldEnabled(binding.switchCfShield.isChecked)
+        settings.setStrictRegionMatch(binding.switchStrictRegion.isChecked)
         settings.setIncludeCfOfficial(binding.switchIncludeCfOfficial.isChecked)
 
         val selectedPorts = ArrayList<Int>(4).apply {
@@ -254,6 +261,8 @@ class SettingsActivity : AppCompatActivity() {
                 parsed.expectHeader?.let { binding.etExpectHeader.setText(it) }
                 parsed.includeCfOfficial?.let { binding.switchIncludeCfOfficial.isChecked = it }
                 parsed.maxTlsMs?.let { binding.etMaxTlsMs.setText(it.toString()) }
+                parsed.maxUploadRisk?.let { binding.etMaxUploadRisk.setText(it.toString()) }
+                parsed.strictRegionMatch?.let { binding.switchStrictRegion.isChecked = it }
 
                 if (!credSaved) {
                     showSnack(getString(R.string.toast_keystore_save_failed))

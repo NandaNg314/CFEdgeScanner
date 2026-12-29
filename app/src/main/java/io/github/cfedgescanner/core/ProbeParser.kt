@@ -94,6 +94,10 @@ object ProbeParser {
     const val MIN_MAX_TLS_MS = 200
     const val MAX_MAX_TLS_MS = 5000
 
+    const val DEFAULT_MAX_UPLOAD_RISK = ScanConfig.DEFAULT_MAX_UPLOAD_RISK
+    const val MIN_MAX_UPLOAD_RISK = 0
+    const val MAX_MAX_UPLOAD_RISK = 100
+
     private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private val COLO_REGEX = Regex("^[A-Z]{3}$")
     private val CF_RAY_COLO_REGEX = Regex("-([A-Za-z]{3})$")
@@ -327,6 +331,25 @@ object ProbeParser {
     fun normalizeMaxTlsMs(raw: Int?): Int {
         if (raw == null) return DEFAULT_MAX_TLS_MS
         return raw.coerceIn(MIN_MAX_TLS_MS, MAX_MAX_TLS_MS)
+    }
+
+    /**
+     * Clamps user-configured clean upload fraud-score threshold into 0..100 (default 30).
+     */
+    fun normalizeMaxUploadRisk(raw: Int?): Int {
+        if (raw == null) return DEFAULT_MAX_UPLOAD_RISK
+        return raw.coerceIn(MIN_MAX_UPLOAD_RISK, MAX_MAX_UPLOAD_RISK)
+    }
+
+    /**
+     * Checks whether a hit's verified exit country matches the selected region preset.
+     * Returns true when no target filter is active (CUSTOM) or exit country is temporarily unknown.
+     */
+    fun isTargetRegionExitMatch(realCountry: String, targetCountries: Set<String>): Boolean {
+        if (targetCountries.isEmpty()) return true
+        val cc = realCountry.trim().uppercase()
+        if (cc.isEmpty()) return true
+        return cc in targetCountries
     }
 
     /**
@@ -621,10 +644,14 @@ object ProbeParser {
             else -> null
         }
         val onlyCleanUpload = obj.booleanOrNull("onlyCleanUpload", "only_clean_upload")
+        val maxUploadRisk = obj.intOrNull("maxUploadRisk", "max_upload_risk", "maxCleanRisk", "max_clean_risk")
+            ?.let { normalizeMaxUploadRisk(it) }
+        val strictRegionMatch = obj.booleanOrNull("strictRegionMatch", "strict_region_match")
 
         if (workerUrl == null && token == null && sniHost == null && probePath == null &&
             expectStatus == null && expectHeader == null && includeCfOfficial == null &&
-            maxTlsMs == null && rawProxyCheckKey == null && onlyCleanUpload == null
+            maxTlsMs == null && rawProxyCheckKey == null && onlyCleanUpload == null &&
+            maxUploadRisk == null && strictRegionMatch == null
         ) {
             return null
         }
@@ -647,7 +674,9 @@ object ProbeParser {
             includeCfOfficial = includeCfOfficial,
             maxTlsMs = maxTlsMs,
             proxyCheckKey = rawProxyCheckKey,
-            onlyCleanUpload = onlyCleanUpload
+            onlyCleanUpload = onlyCleanUpload,
+            maxUploadRisk = maxUploadRisk,
+            strictRegionMatch = strictRegionMatch
         )
     }
 
@@ -702,7 +731,7 @@ object ProbeParser {
      * Filters hits eligible for Worker upload / export and returns exact drop counts per reason.
      * - ALWAYS blocks port 80, self-exit false positives, and official Cloudflare Anycast IPs
      * - Enforces maxTlsMs latency gate when maxTlsMs > 0
-     * - Optional clean filter: fraudScore in 0..60 (separates unknown R-- from high-risk R>60)
+     * - Optional clean filter: fraudScore in 0..maxCleanRisk (default 30, separates unknown R-- from high-risk)
      * - Optional true-residential filter: isResidential && !isBroadcast
      */
     fun filterHitsWithStats(
@@ -710,8 +739,10 @@ object ProbeParser {
         onlyClean: Boolean,
         onlyResidential: Boolean,
         maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
-        inPoolIps: Set<String> = emptySet()
+        inPoolIps: Set<String> = emptySet(),
+        maxCleanRisk: Int = DEFAULT_MAX_UPLOAD_RISK
     ): UploadFilterResult {
+        val riskCap = normalizeMaxUploadRisk(maxCleanRisk)
         val sorted = sortHits(hits, maxTlsMs)
         val eligible = ArrayList<HitResult>(sorted.size)
         var skippedPort80 = 0
@@ -733,7 +764,7 @@ object ProbeParser {
                 hit.isCfOfficial -> skippedCfOfficial++
                 hit.isSlow(maxTlsMs) -> skippedSlow++
                 onlyClean && hit.fraudScore !in 0..100 -> skippedUnknownRisk++
-                onlyClean && hit.fraudScore > 60 -> skippedHighRisk++
+                onlyClean && hit.fraudScore > riskCap -> skippedHighRisk++
                 onlyResidential && !hit.isTrueResidential -> skippedNonResidential++
                 inPoolIps.isNotEmpty() && hit.ip in inPoolIps -> skippedInPool++
                 else -> {
@@ -763,19 +794,21 @@ object ProbeParser {
      * Filters hits eligible for Worker upload:
      * - ALWAYS blocks port 80, self-exit false positives, and official Cloudflare Anycast IPs
      * - Enforces maxTlsMs latency gate when maxTlsMs > 0
-     * - Optional clean filter: fraudScore in 0..60
+     * - Optional clean filter: fraudScore in 0..maxCleanRisk (default 30)
      * - Optional true-residential filter: isResidential && !isBroadcast
      */
     fun filterHitsForUpload(
         hits: List<HitResult>,
         onlyClean: Boolean,
         onlyResidential: Boolean,
-        maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+        maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
+        maxCleanRisk: Int = DEFAULT_MAX_UPLOAD_RISK
     ): List<HitResult> = filterHitsWithStats(
         hits = hits,
         onlyClean = onlyClean,
         onlyResidential = onlyResidential,
-        maxTlsMs = maxTlsMs
+        maxTlsMs = maxTlsMs,
+        maxCleanRisk = maxCleanRisk
     ).eligible
 
     /**
