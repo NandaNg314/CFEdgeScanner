@@ -28,6 +28,9 @@ type StatusOutput struct {
 	PendingCount     int      `json:"pending_count"`
 	HitsCount        int      `json:"hits_count"`
 	ResidentialCount int      `json:"residential_count"`
+	IPv4Count        int      `json:"ipv4_count"`
+	IPv6Count        int      `json:"ipv6_count"`
+	WsOKCount        int      `json:"ws_ok_count"`
 	Hits             []Hit    `json:"hits"`
 	ExtraLines       []string `json:"extra_lines"`
 }
@@ -43,6 +46,7 @@ func main() {
 	setConfigFlag := flag.String("set-config", "", "merge JSON config patch and save")
 	setTokenStdinFlag := flag.Bool("set-token-stdin", false, "read Bearer token from stdin and save 0600 secret.conf")
 	clearHitsFlag := flag.Bool("clear-hits", false, "clear hits.jsonl, export_extra.txt and pending_upload.txt")
+	clearSeenFlag := flag.Bool("clear-seen", false, "clear seen_ips.tsv cooldown pool")
 	versionFlag := flag.Bool("version", false, "print daemon version")
 	flag.Parse()
 
@@ -107,6 +111,19 @@ func main() {
 		_ = SaveState(paths, s)
 		printJSON(map[string]any{"ok": true})
 
+	case *clearSeenFlag:
+		lk, err := acquireFileLock(paths.OnceLock)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "code": "busy", "error": "busy"})
+			os.Exit(1)
+		}
+		defer releaseFileLock(lk)
+		_ = writeFileAtomic(paths.Seen, []byte{}, 0644)
+		s := LoadState(paths)
+		s.SeenCount = 0
+		_ = SaveState(paths, s)
+		printJSON(map[string]any{"ok": true})
+
 	case *statusFlag:
 		cfg, err := LoadConfig(paths)
 		if err != nil {
@@ -114,13 +131,26 @@ func main() {
 		}
 		state := LoadState(paths)
 		hits := LoadHits(paths.Hits)
+		sortHitsWithMaxRTT(hits, cfg.MaxRTTMs)
 		pending := LoadPending(paths.PendingUpload)
 		tokOK, tokLen := TokenMeta(paths)
 
 		resCount := 0
+		ipv4Count := 0
+		ipv6Count := 0
+		wsOKCount := 0
 		for _, h := range hits {
 			if h.IsResidential {
 				resCount++
+			}
+			switch h.ExitIPFamily {
+			case "ipv4":
+				ipv4Count++
+			case "ipv6":
+				ipv6Count++
+			}
+			if h.WsOK {
+				wsOKCount++
 			}
 		}
 		showHits := hits
@@ -160,6 +190,9 @@ func main() {
 			PendingCount:     len(pending),
 			HitsCount:        len(hits),
 			ResidentialCount: resCount,
+			IPv4Count:        ipv4Count,
+			IPv6Count:        ipv6Count,
+			WsOKCount:        wsOKCount,
 			Hits:             showHits,
 			ExtraLines:       extraLines,
 		}

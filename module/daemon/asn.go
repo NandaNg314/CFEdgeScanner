@@ -54,7 +54,13 @@ func NewASNClient(cachePath string, dialer *CountingDialer) *ASNClient {
 		RipeBaseURL:   "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS%d",
 		BackupBaseURL: "https://api.hackertarget.com/aslookup/?q=AS%d",
 		Dialer:        dialer,
-		HTTPClient:    &http.Client{Transport: tr, Timeout: 10 * time.Second},
+		HTTPClient: &http.Client{
+			Transport: tr,
+			Timeout:   10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		NowFn:         time.Now,
 	}
 }

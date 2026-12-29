@@ -4,8 +4,10 @@ import io.github.cfedgescanner.core.MiniJson
 import io.github.cfedgescanner.core.ProbeParser
 import io.github.cfedgescanner.model.HitResult
 import io.github.cfedgescanner.net.AsnPrefixClient
+import io.github.cfedgescanner.net.EdgeProbeEngine
 import io.github.cfedgescanner.net.IngestClient
 import io.github.cfedgescanner.net.PublicFeedClient
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -129,7 +131,7 @@ class ProbeParserTest {
 
         val all = listOf(selfExitFake, datacenterClean, broadcastRes, trueResHighRisk, trueResLowRisk, port80Hit)
 
-        // Sort order: true residential -> datacenter direct -> broadcast -> selfExit last
+        // Sort order: true residential -> pure IPv4 DC -> broadcast -> selfExit last
         val sorted = ProbeParser.sortHits(all)
         assertEquals(
             listOf(
@@ -159,6 +161,128 @@ class ProbeParserTest {
             val h = makeHit("118.200.9.9", 443, tlsMs = 50, fraud = 10, res = true, bcast = false, cc = reserved)
             assertEquals("Reserved cc $reserved must not append #cc=", "118.200.9.9:443", ProbeParser.formatExtraTxtLine(h))
         }
+    }
+
+    @Test
+    fun ranksTrueResThenIpv4DcThenIpv6DcThenUnknownThenBroadcastThenCfAndEnforcesMaxTls() {
+        val trueResV4 = makeHit("203.116.1.1", 443, tlsMs = 220, fraud = 18, res = true, bcast = false, cc = "SG")
+        val trueResV6 = makeHit("203.116.1.2", 443, tlsMs = 150, fraud = 0, res = true, bcast = false, cc = "SG", exitIp = "2400:cb00::1")
+        val dcV4 = makeHit("45.77.1.1", 443, tlsMs = 180, fraud = 25, res = false, bcast = false, cc = "JP")
+        val dcV6FakeZero = makeHit("45.77.1.2", 443, tlsMs = 120, fraud = 0, res = false, bcast = false, cc = "JP", exitIp = "2a09:bac5::99")
+        val dcUnknownExit = makeHit("45.77.1.3", 443, tlsMs = 110, fraud = -1, res = false, bcast = false, cc = "", exitIp = "")
+        val bcast = makeHit("45.77.1.4", 443, tlsMs = 100, fraud = 10, res = true, bcast = true, cc = "HK")
+        val cfOfficial = makeHit("104.16.2.3", 443, tlsMs = 40, fraud = 0, res = false, bcast = false, cc = "US")
+        val slowRes = makeHit("203.116.1.9", 443, tlsMs = 1450, fraud = 5, res = true, bcast = false, cc = "SG", wsOk = true)
+        val selfExit = makeHit("203.116.1.10", 443, tlsMs = 50, fraud = 0, res = true, bcast = false, cc = "SG", selfExit = true)
+
+        val sorted = ProbeParser.sortHits(
+            listOf(selfExit, slowRes, cfOfficial, bcast, dcUnknownExit, dcV6FakeZero, dcV4, trueResV6, trueResV4),
+            maxTlsMs = 1200
+        )
+        assertEquals(
+            listOf(
+                "203.116.1.1:443", // True res IPv4
+                "203.116.1.2:443", // True res IPv6
+                "45.77.1.1:443",   // Pure IPv4 direct-exit DC beats IPv6 fake R00
+                "45.77.1.2:443",   // IPv6/dual-stack DC
+                "45.77.1.3:443",   // Unknown-exit DC (R--)
+                "45.77.1.4:443",   // Broadcast residential
+                "104.16.2.3:443",  // CF official
+                "203.116.1.9:443", // Slow (>1200ms) deprioritized
+                "203.116.1.10:443" // Self-exit always last
+            ),
+            sorted.map { it.endpoint }
+        )
+
+        val detailedSlow = ProbeParser.formatDetailedLine(slowRes, maxTlsMs = 1200)
+        assertTrue(detailedSlow.contains("_IPv4"))
+        assertTrue(detailedSlow.contains("_WS"))
+        assertTrue(detailedSlow.contains("_SLOW"))
+        assertTrue(ProbeParser.formatDetailedLine(dcV6FakeZero).contains("_IPv6"))
+    }
+
+    @Test
+    fun reportsExactUploadFilterSkipReasons() {
+        val goodV4 = makeHit("45.77.10.1", 443, tlsMs = 150, fraud = 20, res = false, bcast = false, cc = "SG", wsOk = true)
+        val goodResV6 = makeHit("45.77.10.2", 443, tlsMs = 200, fraud = 0, res = true, bcast = false, cc = "JP", exitIp = "2606:4700::1")
+        val unknownRisk = makeHit("45.77.10.3", 443, tlsMs = 180, fraud = -1, res = false, bcast = false, cc = "", exitIp = "")
+        val highRisk = makeHit("45.77.10.4", 443, tlsMs = 160, fraud = 85, res = false, bcast = false, cc = "US")
+        val slow = makeHit("45.77.10.5", 443, tlsMs = 1350, fraud = 10, res = true, bcast = false, cc = "SG")
+        val cf = makeHit("104.16.10.6", 443, tlsMs = 80, fraud = 0, res = false, bcast = false, cc = "US")
+        val self = makeHit("45.77.10.7", 443, tlsMs = 70, fraud = 0, res = true, bcast = false, cc = "SG", selfExit = true)
+        val port80 = makeHit("45.77.10.8", 80, tlsMs = 90, fraud = 0, res = true, bcast = false, cc = "SG")
+
+        val stats = ProbeParser.filterHitsWithStats(
+            hits = listOf(goodV4, goodResV6, unknownRisk, highRisk, slow, cf, self, port80),
+            onlyClean = true,
+            onlyResidential = false,
+            maxTlsMs = 1200
+        )
+        assertEquals(8, stats.totalInput)
+        assertEquals(listOf("45.77.10.2:443", "45.77.10.1:443"), stats.eligible.map { it.endpoint })
+        assertEquals(1, stats.ipv6EligibleCount)
+        assertEquals(1, stats.skippedUnknownRisk)
+        assertEquals(1, stats.skippedHighRisk)
+        assertEquals(1, stats.skippedSlow)
+        assertEquals(1, stats.skippedCfOfficial)
+        assertEquals(1, stats.skippedSelfExit)
+        assertEquals(1, stats.skippedPort80)
+        assertEquals(0, stats.skippedNonResidential)
+
+        val resOnly = ProbeParser.filterHitsWithStats(
+            hits = listOf(goodV4, goodResV6),
+            onlyClean = true,
+            onlyResidential = true,
+            maxTlsMs = 1200
+        )
+        assertEquals(listOf("45.77.10.2:443"), resOnly.eligible.map { it.endpoint })
+        assertEquals(1, resOnly.skippedNonResidential)
+    }
+
+    @Test
+    fun retryOnceOnNullIsStrictlyBoundedToTwoAttempts() = runBlocking {
+        var calls1 = 0
+        val okFirst = EdgeProbeEngine.retryOnceOnNull(delayMs = 0L) {
+            calls1++
+            "hit"
+        }
+        assertEquals("hit", okFirst)
+        assertEquals(1, calls1)
+
+        var calls2 = 0
+        val okSecond = EdgeProbeEngine.retryOnceOnNull(delayMs = 0L) { attempt ->
+            calls2++
+            if (attempt == 0) null else "recovered"
+        }
+        assertEquals("recovered", okSecond)
+        assertEquals(2, calls2)
+
+        var calls3 = 0
+        val stillNull = EdgeProbeEngine.retryOnceOnNull(delayMs = 0L) {
+            calls3++
+            null
+        }
+        assertNull(stillNull)
+        assertEquals(2, calls3)
+    }
+
+    @Test
+    fun detectsIpv6AddressesAndNormalizesMaxTlsMs() {
+        assertTrue(ProbeParser.isIpv6Address("2400:cb00:2048:1::c629:d7a2"))
+        assertTrue(ProbeParser.isIpv6Address("::1"))
+        assertTrue(ProbeParser.isIpv6Address("::ffff:192.0.2.1"))
+        assertFalse(ProbeParser.isIpv6Address("203.116.88.99"))
+        assertFalse(ProbeParser.isIpv6Address(""))
+        assertFalse(ProbeParser.isIpv6Address("not:an:ip"))
+
+        assertEquals(1200, ProbeParser.normalizeMaxTlsMs(null))
+        assertEquals(200, ProbeParser.normalizeMaxTlsMs(50))
+        assertEquals(5000, ProbeParser.normalizeMaxTlsMs(99999))
+        assertEquals(950, ProbeParser.normalizeMaxTlsMs(950))
+
+        val cfg = ProbeParser.parseImportConfigJson("""{"maxTlsMs":900}""")
+        assertNotNull(cfg)
+        assertEquals(900, cfg!!.maxTlsMs)
     }
 
     @Test
@@ -270,13 +394,15 @@ class ProbeParserTest {
         res: Boolean,
         bcast: Boolean,
         cc: String,
-        selfExit: Boolean = false
+        selfExit: Boolean = false,
+        exitIp: String = ip,
+        wsOk: Boolean = false
     ) = HitResult(
         ip = ip,
         port = port,
         colo = "SIN",
         tlsMs = tlsMs,
-        exitIp = ip,
+        exitIp = exitIp,
         fraudScore = fraud,
         isResidential = res,
         isBroadcast = bcast,
@@ -284,6 +410,6 @@ class ProbeParserTest {
         asn = 3758,
         org = "TestISP",
         isSelfExit = selfExit,
-        wsOk = false
+        wsOk = wsOk
     )
 }

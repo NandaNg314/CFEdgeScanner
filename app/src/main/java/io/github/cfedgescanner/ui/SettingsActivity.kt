@@ -67,6 +67,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.etProbePath.setText(settings.getProbePath())
         binding.etExpectStatus.setText(settings.getExpectStatus().toString())
         binding.etExpectHeader.setText(settings.getExpectHeader())
+        binding.etMaxTlsMs.setText(settings.getMaxTlsMs().toString())
         binding.switchWsProbe.isChecked = settings.isWsProbeEnabled()
         binding.switchIncludeCfOfficial.isChecked = settings.isIncludeCfOfficial()
 
@@ -184,6 +185,10 @@ class SettingsActivity : AppCompatActivity() {
         val status = binding.etExpectStatus.text?.toString()?.trim()?.toIntOrNull() ?: 200
         settings.setExpectStatus(status)
         settings.setExpectHeader(binding.etExpectHeader.text?.toString().orEmpty())
+        val rawMaxTls = binding.etMaxTlsMs.text?.toString()?.trim()?.toIntOrNull()
+        val normalizedMaxTls = ProbeParser.normalizeMaxTlsMs(rawMaxTls)
+        settings.setMaxTlsMs(normalizedMaxTls)
+        binding.etMaxTlsMs.setText(normalizedMaxTls.toString())
         settings.setWsProbeEnabled(binding.switchWsProbe.isChecked)
         settings.setIncludeCfOfficial(binding.switchIncludeCfOfficial.isChecked)
 
@@ -233,6 +238,7 @@ class SettingsActivity : AppCompatActivity() {
                 parsed.expectStatus?.let { binding.etExpectStatus.setText(it.toString()) }
                 parsed.expectHeader?.let { binding.etExpectHeader.setText(it) }
                 parsed.includeCfOfficial?.let { binding.switchIncludeCfOfficial.isChecked = it }
+                parsed.maxTlsMs?.let { binding.etMaxTlsMs.setText(it.toString()) }
 
                 if (!credSaved) {
                     showSnack(getString(R.string.toast_keystore_save_failed))

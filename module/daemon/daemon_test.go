@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -13,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -749,5 +752,228 @@ func TestFeedsParserAndAllowCF(t *testing.T) {
 	sampled := SampleAcrossSlash24WithOpt([]string{"104.16.0.0/24"}, 5, nil, rng, true)
 	if len(sampled) != 5 {
 		t.Fatalf("expected 5 CF official samples when allowCF=true, got %d", len(sampled))
+	}
+}
+
+func TestConfigMaxRTTAndWsDefault(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.MaxRTTMs != 1000 {
+		t.Fatalf("expected default max_rtt_ms=1000, got %d", cfg.MaxRTTMs)
+	}
+	if !cfg.WsProbe {
+		t.Fatalf("expected default ws_probe=true in v1.2.0")
+	}
+	if DaemonVersion != "1.2.0" {
+		t.Fatalf("expected DaemonVersion=1.2.0, got %q", DaemonVersion)
+	}
+	for _, bad := range []string{`{"max_rtt_ms":0}`, `{"max_rtt_ms":50}`, `{"max_rtt_ms":20000}`} {
+		if _, err := ApplyConfigPatch(cfg, []byte(bad)); err == nil {
+			t.Errorf("expected error for %s", bad)
+		}
+	}
+	updated, err := ApplyConfigPatch(cfg, []byte(`{"max_rtt_ms":650}`))
+	if err != nil || updated.MaxRTTMs != 650 {
+		t.Fatalf("expected max_rtt_ms=650, got %d err=%v", updated.MaxRTTMs, err)
+	}
+}
+
+func TestRankingIPv4VsIPv6AndSlowDeprioritize(t *testing.T) {
+	now := time.Now().Unix()
+	hits := []Hit{
+		// IPv6 exit with fake fraud_score=0 and low RTT must NOT beat clean pure IPv4 direct exit
+		{IP: "20.20.20.1", Port: 443, ExitIP: "2a06:98c0:3600::103", FraudScore: 0, IsResidential: false, RTTMs: 90, Timestamp: now},
+		// Slow IPv4 hit exceeding max_rtt_ms (1000ms) must sink below fast nodes
+		{IP: "20.20.20.2", Port: 443, ExitIP: "203.0.113.2", FraudScore: 1, IsResidential: true, RTTMs: 1450, Timestamp: now},
+		// Pure IPv4 clean IDC with ws_ok=false
+		{IP: "20.20.20.3", Port: 443, ExitIP: "203.0.113.3", FraudScore: 18, IsResidential: false, WsOK: false, RTTMs: 120, Timestamp: now},
+		// Pure IPv4 clean IDC with same score and ws_ok=true (must beat ws_ok=false)
+		{IP: "20.20.20.4", Port: 443, ExitIP: "203.0.113.4", FraudScore: 18, IsResidential: false, WsOK: true, RTTMs: 250, Timestamp: now},
+		// Pure IPv4 unknown fraud_score (-1) must rank below known valid fraud_score (>=0)
+		{IP: "20.20.20.5", Port: 443, ExitIP: "203.0.113.5", FraudScore: -1, IsResidential: false, RTTMs: 80, Timestamp: now},
+		// Pure IPv4 residential (must be #1)
+		{IP: "20.20.20.6", Port: 443, ExitIP: "203.0.113.6", FraudScore: 22, IsResidential: true, RTTMs: 220, Timestamp: now},
+	}
+
+	dir := t.TempDir()
+	paths := NewDataPaths(dir)
+	merged, err := MergeAndSaveHitsWithMaxRTT(paths, nil, hits, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{
+		"20.20.20.6", // IPv4 residential
+		"20.20.20.4", // IPv4 IDC known fraud=18 ws_ok=true
+		"20.20.20.3", // IPv4 IDC known fraud=18 ws_ok=false
+		"20.20.20.5", // IPv4 IDC unknown fraud=-1
+		"20.20.20.1", // IPv6 fake fraud=0
+		"20.20.20.2", // Slow legacy (>1000ms)
+	}
+	for i, wantIP := range wantOrder {
+		if merged[i].IP != wantIP {
+			t.Fatalf("rank %d: expected %s, got %s (full order: %+v)", i, wantIP, merged[i].IP, merged)
+		}
+	}
+	if merged[0].ExitIPFamily != "ipv4" || merged[4].ExitIPFamily != "ipv6" {
+		t.Fatalf("expected exit_ip_family backfill ipv4/ipv6, got %q / %q", merged[0].ExitIPFamily, merged[4].ExitIPFamily)
+	}
+}
+
+func TestParseIPPureMissingFraudScore(t *testing.T) {
+	missing, err := ParseIPPureJSON([]byte(`{"ip":"203.0.113.10","countryCode":"SG"}`))
+	if err != nil || missing.FraudScore != -1 {
+		t.Fatalf("expected missing fraudScore=-1, got %+v err=%v", missing, err)
+	}
+	nullVal, err := ParseIPPureJSON([]byte(`{"ip":"203.0.113.10","fraudScore":null,"countryCode":"SG"}`))
+	if err != nil || nullVal.FraudScore != -1 {
+		t.Fatalf("expected null fraudScore=-1, got %+v err=%v", nullVal, err)
+	}
+	zeroVal, err := ParseIPPureJSON([]byte(`{"ip":"203.0.113.10","fraudScore":0,"countryCode":"SG"}`))
+	if err != nil || zeroVal.FraudScore != 0 {
+		t.Fatalf("expected explicit fraudScore=0 preserved, got %+v err=%v", zeroVal, err)
+	}
+}
+
+func TestProbeIPPureRetry(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.88","fraudScore":14,"isResidential":true,"countryCode":"SG","asn":3758,"asOrganization":"TestISP"}`))
+	}))
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	origFn := tlsRootCAsFn
+	tlsRootCAsFn = func() *x509.CertPool { return pool }
+	defer func() { tlsRootCAsFn = origFn }()
+
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	m := NewTrafficMeter(time.Now().Format("2006-01-02"), 0, 0)
+	d := NewCountingDialer(m, 2*time.Second)
+
+	info, err := probeIPPureTarget(context.Background(), addr, "127.0.0.1", "/v1/info", d)
+	if err != nil {
+		t.Fatalf("expected retry success, got err=%v", err)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected exactly 2 attempts, got %d", attempts.Load())
+	}
+	if info.IP != "203.0.113.88" || info.FraudScore != 14 || !info.IsResidential {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+
+	// 4xx must NOT retry
+	var att404 atomic.Int32
+	srv404 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		att404.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv404.Close()
+	pool404 := x509.NewCertPool()
+	pool404.AddCert(srv404.Certificate())
+	tlsRootCAsFn = func() *x509.CertPool { return pool404 }
+	addr404 := strings.TrimPrefix(srv404.URL, "https://")
+	if _, err := probeIPPureTarget(context.Background(), addr404, "127.0.0.1", "/v1/info", d); err == nil {
+		t.Fatalf("expected 404 error")
+	}
+	if att404.Load() != 1 {
+		t.Fatalf("expected 404 not retried (1 attempt), got %d", att404.Load())
+	}
+}
+
+func TestProbeWebSocketRFC6455(t *testing.T) {
+	mode := "ok"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode == "http200" {
+			w.Header().Set("Server", "cloudflare")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		key := r.Header.Get("Sec-WebSocket-Key")
+		accept := ComputeWsAccept(key)
+		if mode == "bad_accept" {
+			accept = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+		}
+		upgradeHdr := "Upgrade: websocket\r\n"
+		if mode == "no_upgrade" {
+			upgradeHdr = ""
+		}
+		cfHdr := "Server: cloudflare\r\nCf-Ray: 123456-SIN\r\n"
+		if mode == "no_cf" {
+			cfHdr = "Server: nginx\r\n"
+		}
+		resp := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n%sSec-WebSocket-Accept: %s\r\n%s\r\n", upgradeHdr, accept, cfHdr)
+		_, _ = conn.Write([]byte(resp))
+		bw := bufio.NewWriter(conn)
+		_ = bw.Flush()
+	}))
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	origFn := tlsRootCAsFn
+	tlsRootCAsFn = func() *x509.CertPool { return pool }
+	defer func() { tlsRootCAsFn = origFn }()
+
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	m := NewTrafficMeter(time.Now().Format("2006-01-02"), 0, 0)
+	d := NewCountingDialer(m, 2*time.Second)
+
+	if !probeWebSocket(context.Background(), addr, "127.0.0.1", "/ws", d) {
+		t.Fatalf("expected valid RFC 6455 101 upgrade to pass")
+	}
+	_, totalBytes, _ := m.Snapshot()
+	if totalBytes <= 0 {
+		t.Fatalf("expected byte budget accounting > 0, got %d", totalBytes)
+	}
+
+	for _, tc := range []string{"http200", "bad_accept", "no_upgrade", "no_cf"} {
+		mode = tc
+		if probeWebSocket(context.Background(), addr, "127.0.0.1", "/ws", d) {
+			t.Fatalf("expected mode=%s to fail RFC 6455 verification", tc)
+		}
+	}
+
+	// Exhausted budget must return false without dialing
+	mode = "ok"
+	m.SetLimits(1, 1)
+	m.Add(2 * 1024 * 1024)
+	if ok := ProbeWebSocket(context.Background(), "127.0.0.1", 443, DefaultConfig(), d); ok {
+		t.Fatalf("expected ProbeWebSocket to fail closed when budget exhausted")
+	}
+}
+
+func TestShouldQueueForUploadPolicyParity(t *testing.T) {
+	cases := []struct {
+		name string
+		hit  Hit
+		max  int
+		want bool
+	}{
+		{"clean_ipv4_score_0", Hit{IP: "203.0.113.1", FraudScore: 0}, 60, true},
+		{"clean_ipv4_score_60", Hit{IP: "203.0.113.2", FraudScore: 60}, 60, true},
+		{"high_fraud_61", Hit{IP: "203.0.113.3", FraudScore: 61}, 60, false},
+		{"unscored_ipv6_neg1", Hit{IP: "203.0.113.4", ExitIP: "2a06:98c0::1", FraudScore: -1}, 60, false},
+		{"cf_official_blocked", Hit{IP: "104.16.10.20", FraudScore: 10, IsCFOfficial: true}, 60, false},
+	}
+	for _, tc := range cases {
+		if got := ShouldQueueForUpload(tc.hit, tc.max); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

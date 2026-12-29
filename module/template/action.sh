@@ -23,7 +23,7 @@ fi
 STATUS_JSON=$("$DAEMON" --data-dir "$DATA_DIR" --status 2>/dev/null)
 
 echo "========================================"
-echo " CFEdge Scanner Daemon (v1.1.0)"
+echo " CFEdge Scanner Daemon (v1.2.0)"
 echo "========================================"
 
 if command -v awk >/dev/null 2>&1; then
@@ -55,21 +55,31 @@ if command -v awk >/dev/null 2>&1; then
   PENDING=$(extract_val pending_count)
   REASON=$(extract_val last_run_reason)
   NET=$(extract_val network)
+  MAX_RTT=$(extract_val max_rtt_ms)
+  SLOW_FLT=$(extract_val last_run_filtered_slow)
+  WS_OK=$(extract_val ws_ok_count)
+  V4_CNT=$(extract_val ipv4_count)
+  V6_CNT=$(extract_val ipv6_count)
 
   [ -n "$TOTAL_BYTES" ] || TOTAL_BYTES=0
   [ -n "$CELL_BYTES" ] || CELL_BYTES=0
   [ -n "$HITS" ] || HITS=0
   [ -n "$RES" ] || RES=0
   [ -n "$PENDING" ] || PENDING=0
+  [ -n "$MAX_RTT" ] || MAX_RTT=1000
+  [ -n "$SLOW_FLT" ] || SLOW_FLT=0
+  [ -n "$WS_OK" ] || WS_OK=0
+  [ -n "$V4_CNT" ] || V4_CNT=0
+  [ -n "$V6_CNT" ] || V6_CNT=0
 
   TOTAL_KB=$(awk -v b="$TOTAL_BYTES" 'BEGIN { printf "%.1f", b / 1024 }')
   CELL_KB=$(awk -v b="$CELL_BYTES" 'BEGIN { printf "%.1f", b / 1024 }')
 
   echo " 守护状态 / Running : ${RUNNING:-false} (disabled=${DISABLED:-false})"
   echo " 当前网络 / Network : ${NET:-unknown}"
-  echo " 最近原因 / Reason  : ${REASON:-idle}"
+  echo " 最近原因 / Reason  : ${REASON:-idle} (max_rtt=${MAX_RTT}ms, slow_filtered=${SLOW_FLT})"
   echo " 今日流量 / Traffic : ${TOTAL_KB} KB (蜂窝/Cell: ${CELL_KB} KB)"
-  echo " 节点命中 / Hits    : ${HITS} (家宽/Res: ${RES})"
+  echo " 节点命中 / Hits    : ${HITS} (家宽/Res: ${RES}, v4=${V4_CNT}, v6=${V6_CNT}, ws=${WS_OK})"
   echo " 待上传数 / Pending : ${PENDING} (token=${TOKEN_OK:-false})"
 else
   # awk 不可用时降级使用 sed/grep 或直接展示原始脱敏 JSON

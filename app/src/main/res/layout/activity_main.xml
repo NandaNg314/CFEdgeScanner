@@ -42,9 +42,10 @@
             android:id="@+id/btnSettings"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_icon_button_ripple"
             android:contentDescription="@string/cd_settings"
             android:padding="8dp"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
@@ -245,29 +246,19 @@
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnProfileGentle"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            style="@style/Widget.Scanner.ToggleButton"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
                             android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="@string/profile_gentle"
-                            android:textAllCaps="false"
-                            android:textSize="12sp"
-                            app:strokeColor="@color/border_subtle" />
+                            android:text="@string/profile_gentle" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnProfileNormal"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            style="@style/Widget.Scanner.ToggleButton"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
                             android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="@string/profile_normal"
-                            android:textAllCaps="false"
-                            android:textSize="12sp"
-                            app:strokeColor="@color/border_subtle" />
+                            android:text="@string/profile_normal" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
 
                     <TextView
@@ -510,9 +501,10 @@
                             android:id="@+id/btnRefreshQueue"
                             android:layout_width="32dp"
                             android:layout_height="32dp"
-                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:background="@drawable/bg_icon_button_ripple"
                             android:contentDescription="@string/cd_refresh"
                             android:padding="6dp"
+                            android:scaleType="centerInside"
                             android:src="@drawable/ic_refresh" />
                     </LinearLayout>
 
@@ -555,6 +547,17 @@
                         android:text="@string/switch_auto_upload"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/tvFilterSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:fontFeatureSettings="tnum"
+                        android:lineSpacingExtra="2dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp"
+                        android:visibility="gone" />
 
                     <LinearLayout
                         android:layout_width="match_parent"

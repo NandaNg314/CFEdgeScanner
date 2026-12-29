@@ -7,6 +7,7 @@ import io.github.cfedgescanner.core.MiniJson.longOrNull
 import io.github.cfedgescanner.core.MiniJson.objectOrNull
 import io.github.cfedgescanner.core.MiniJson.stringOrNull
 import io.github.cfedgescanner.core.ProbeParser
+import io.github.cfedgescanner.core.UploadFilterResult
 import io.github.cfedgescanner.model.HitResult
 import io.github.cfedgescanner.model.QueueStatus
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,8 @@ data class UploadReport(
     val submittedCount: Int,
     val uploadedEndpoints: List<String>,
     val batchesSent: Int,
-    val message: String
+    val message: String,
+    val filterStats: UploadFilterResult? = null
 )
 
 data class IngestBatchOutcome(
@@ -73,7 +75,7 @@ class IngestClient {
                     readTimeout = TIMEOUT_MS
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "CFEdgeScanner/1.0")
+                    setRequestProperty("User-Agent", "CFEdgeScanner/1.2")
                 }
                 connRef.set(connection)
                 val code = connection.responseCode
@@ -106,7 +108,8 @@ class IngestClient {
         hits: List<HitResult>,
         onlyClean: Boolean,
         onlyResidential: Boolean,
-        regionId: String
+        regionId: String,
+        maxTlsMs: Int = ProbeParser.DEFAULT_MAX_TLS_MS
     ): UploadReport = withContext(Dispatchers.IO) {
         val baseUrl = workerUrl.trim().trimEnd('/')
         val token = bearerToken.trim()
@@ -120,18 +123,21 @@ class IngestClient {
             )
         }
 
-        val eligible = ProbeParser.filterHitsForUpload(
+        val filterResult = ProbeParser.filterHitsWithStats(
             hits = hits,
             onlyClean = onlyClean,
-            onlyResidential = onlyResidential
+            onlyResidential = onlyResidential,
+            maxTlsMs = maxTlsMs
         )
+        val eligible = filterResult.eligible
         if (eligible.isEmpty()) {
             return@withContext UploadReport(
                 ok = true,
                 submittedCount = 0,
                 uploadedEndpoints = emptyList(),
                 batchesSent = 0,
-                message = "No eligible hits after filtering"
+                message = "No eligible hits after filtering",
+                filterStats = filterResult
             )
         }
 
@@ -166,7 +172,8 @@ class IngestClient {
                     submittedCount = uploaded.size,
                     uploadedEndpoints = uploaded,
                     batchesSent = batches,
-                    message = summary
+                    message = summary,
+                    filterStats = filterResult
                 )
             }
             batches++
@@ -178,7 +185,8 @@ class IngestClient {
             submittedCount = uploaded.size,
             uploadedEndpoints = uploaded,
             batchesSent = batches,
-            message = formatBatchSummary(totalAccepted, totalAdded, totalDuplicate, totalRejected)
+            message = formatBatchSummary(totalAccepted, totalAdded, totalDuplicate, totalRejected),
+            filterStats = filterResult
         )
     }
 
@@ -210,7 +218,7 @@ class IngestClient {
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "CFEdgeScanner/1.0")
+                setRequestProperty("User-Agent", "CFEdgeScanner/1.2")
             }
             connRef.set(connection)
             OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->

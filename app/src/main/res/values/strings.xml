@@ -54,6 +54,8 @@
     <string name="error_empty_sni_host">SNI Host is empty. Configure it in Settings first.</string>
     <string name="error_no_candidates">No scannable public IP candidates found.</string>
     <string name="self_ip_banner_format">Self IP: %1$s (blocked %2$d self-exit)</string>
+    <string name="status_slow_skipped_suffix">skipped %1$d slow (&gt;%2$d ms)</string>
+    <string name="status_unknown_risk_suffix">%1$d unknown risk (R--)</string>
 
     <!-- Sync & Export Card -->
     <string name="section_sync">Sync &amp; Export</string>
@@ -76,21 +78,45 @@
     <string name="toast_cleared">Results and checkpoint cleared</string>
     <string name="toast_upload_done">Uploaded %1$d endpoints (%2$d batch)</string>
     <string name="toast_upload_empty">No endpoints matched upload filter</string>
+    <string name="toast_upload_empty_detail">No eligible hits (%1$s)</string>
     <string name="toast_upload_err">Upload failed: %1$s</string>
+    <string name="toast_upload_unconfigured">Worker not configured. Set HTTPS URL &amp; Token in Settings.</string>
+    <string name="toast_no_exportable_detail">No exportable hits (%1$s)</string>
+    <string name="filter_summary_format">Eligible: %1$d · Skipped: %2$s</string>
+    <string name="filter_summary_all_ready">Eligible: %1$d (all current hits ready)</string>
+    <string name="filter_summary_with_ipv6">Eligible: %1$d (incl. %2$d IPv6)</string>
+    <string name="filter_summary_with_ipv6_skipped">Eligible: %1$d (incl. %2$d IPv6) · Skipped: %3$s</string>
+    <string name="filter_reason_unknown_risk">%1$d R--</string>
+    <string name="filter_reason_high_risk">%1$d R&gt;60</string>
+    <string name="filter_reason_slow">%1$d slow</string>
+    <string name="filter_reason_non_res">%1$d non-res</string>
+    <string name="filter_reason_cf">%1$d CF</string>
+    <string name="filter_reason_self">%1$d self-exit</string>
+    <string name="filter_reason_port80">%1$d :80</string>
+    <string name="filter_reason_none">none</string>
 
     <!-- Results List -->
     <string name="section_results_default">Discovered Nodes</string>
     <string name="section_results">Discovered Nodes (%1$d)</string>
     <string name="results_empty">No matching nodes yet. Start a scan to discover clean edge endpoints.</string>
+    <string name="results_empty_slow_hint">No nodes passed (skipped %1$d slow &gt;%2$d ms). Raise Max TLS latency in Settings or retry.</string>
+    <string name="results_empty_self_hint">No valid nodes yet (blocked %1$d self-exit false positives). Check proxy/TUN routing.</string>
     <string name="badge_residential">Residential</string>
     <string name="badge_broadcast">Broadcast</string>
     <string name="badge_datacenter">Datacenter</string>
     <string name="badge_cf_official">CF Official</string>
     <string name="badge_self_exit">Self-exit blocked</string>
+    <string name="badge_ipv4">IPv4</string>
+    <string name="badge_ipv6">IPv6</string>
     <string name="badge_ws">WS</string>
+    <string name="badge_slow">Slow</string>
     <string name="badge_uploaded">Synced</string>
     <string name="risk_format">R%1$02d</string>
     <string name="risk_unknown">R--</string>
+    <string name="meta_exit_country">Exit %1$s</string>
+    <string name="meta_colo_exit_unknown">Colo %1$s (exit unknown)</string>
+    <string name="meta_risk_unknown">Risk unknown</string>
+    <string name="meta_ipv6_score_omitted">IPv6 exit (score omitted)</string>
     <string name="latency_format">%1$d ms</string>
 
     <!-- Custom Targets Dialog -->
@@ -120,7 +146,9 @@
     <string name="label_expect_status">Expected Status</string>
     <string name="label_expect_header">Header Contains (optional)</string>
     <string name="hint_expect_header">e.g. /login</string>
-    <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade</string>
+    <string name="label_max_tls_ms">Max TLS Latency (ms)</string>
+    <string name="hint_max_tls_ms">200–5000 ms (default 1200). Slower nodes are skipped before early-stop and upload.</string>
+    <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade (default on)</string>
     <string name="switch_include_cf_official">Include CF official ranges (local/export only, skipped on upload)</string>
 
     <string name="settings_section_ports">Normal Profile Ports</string>

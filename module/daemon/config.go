@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	DaemonVersion  = "1.1.0"
+	DaemonVersion  = "1.2.0"
 	DefaultDataDir = "/data/adb/cfedge_scanner"
 	ModuleDirPath  = "/data/adb/modules/cfedge_scanner"
 )
@@ -106,6 +106,7 @@ type Config struct {
 	ExpectHeader           string   `json:"expect_header"`
 	WsProbe                bool     `json:"ws_probe"`
 	WsPath                 string   `json:"ws_path"`
+	MaxRTTMs               int      `json:"max_rtt_ms"`
 	MaxFraudScore          int      `json:"max_fraud_score"`
 	OnlyResidential        bool     `json:"only_residential"`
 	IncludeCFOfficial      bool     `json:"include_cf_official"`
@@ -172,8 +173,9 @@ func DefaultConfig() Config {
 		ProbePath:              "/cdn-cgi/trace",
 		ExpectStatus:           200,
 		ExpectHeader:           "",
-		WsProbe:                false,
+		WsProbe:                true,
 		WsPath:                 "/",
+		MaxRTTMs:               1000,
 		MaxFraudScore:          60,
 		OnlyResidential:        false,
 		IncludeCFOfficial:      false,
@@ -218,6 +220,9 @@ func ValidateConfig(cfg *Config) error {
 	}
 	if cfg.ExpectStatus < 100 || cfg.ExpectStatus > 599 {
 		return fmt.Errorf("expect_status out of range (100..599): %d", cfg.ExpectStatus)
+	}
+	if cfg.MaxRTTMs < 100 || cfg.MaxRTTMs > 10000 {
+		return fmt.Errorf("max_rtt_ms out of range (100..10000): %d", cfg.MaxRTTMs)
 	}
 	if cfg.MaxFraudScore < 0 || cfg.MaxFraudScore > 100 {
 		return fmt.Errorf("max_fraud_score out of range (0..100): %d", cfg.MaxFraudScore)

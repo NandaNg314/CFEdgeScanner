@@ -139,20 +139,36 @@ func PickNextRegion(selected []string, cursor int) (string, int) {
 
 // RunResult 单轮微脉冲探测结果摘要。
 type RunResult struct {
-	Reason      string        `json:"reason"`
-	Network     string        `json:"network"`
-	Region      string        `json:"region"`
-	Scanned     int           `json:"scanned"`
-	CleanHits   int           `json:"clean_hits"`
-	ResHits     int           `json:"residential_hits"`
-	Uploaded    int           `json:"uploaded"`
-	DurationMs  int64         `json:"duration_ms"`
-	NextSleep   time.Duration `json:"-"`
-	NextSleepS  int64         `json:"next_sleep_sec"`
-	SkippedGate bool          `json:"skipped_gate"`
+	Reason        string        `json:"reason"`
+	Network       string        `json:"network"`
+	Region        string        `json:"region"`
+	Scanned       int           `json:"scanned"`
+	CleanHits     int           `json:"clean_hits"`
+	ResHits       int           `json:"residential_hits"`
+	WsOKHits      int           `json:"ws_ok_hits"`
+	FilteredSlow  int           `json:"filtered_slow"`
+	FilteredFraud int           `json:"filtered_fraud"`
+	FilteredRes   int           `json:"filtered_res"`
+	FilteredSelf  int           `json:"filtered_self"`
+	Uploaded      int           `json:"uploaded"`
+	DurationMs    int64         `json:"duration_ms"`
+	NextSleep     time.Duration `json:"-"`
+	NextSleepS    int64         `json:"next_sleep_sec"`
+	SkippedGate   bool          `json:"skipped_gate"`
 }
 
 // RunOnce 执行一次有界微脉冲探测与攒批上传尝试。
+// ShouldQueueForUpload 仅允许非 CF 官方且具备已验证风险分 (0 <= fraud_score <= maxFraudScore) 的节点入队上报。
+func ShouldQueueForUpload(h Hit, maxFraudScore int) bool {
+	if h.IsCFOfficial {
+		return false
+	}
+	if h.FraudScore < 0 || h.FraudScore > maxFraudScore {
+		return false
+	}
+	return true
+}
+
 func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, error) {
 	start := time.Now()
 	lock, err := acquireFileLock(paths.OnceLock)
@@ -467,13 +483,18 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 	close(jobs)
 
 	var (
-		mu        sync.Mutex
-		scannedIP []string
-		newHits   []Hit
-		cleanCnt  atomic.Int32
-		resCnt    atomic.Int32
-		stopFlag  atomic.Bool
-		stopCause atomic.Value
+		mu            sync.Mutex
+		scannedIP     []string
+		newHits       []Hit
+		cleanCnt      atomic.Int32
+		resCnt        atomic.Int32
+		wsOKCnt       atomic.Int32
+		filteredSlow  atomic.Int32
+		filteredFraud atomic.Int32
+		filteredRes   atomic.Int32
+		filteredSelf  atomic.Int32
+		stopFlag      atomic.Bool
+		stopCause     atomic.Value
 	)
 	stopCause.Store("ok")
 
@@ -528,7 +549,12 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 				scannedIP = append(scannedIP, ip)
 				mu.Unlock()
 
-				if _, err := TCPReachable(pctx, ip, port, dialer); err != nil {
+				tcpRtt, err := TCPReachable(pctx, ip, port, dialer)
+				if err != nil {
+					continue
+				}
+				if cfg.MaxRTTMs > 0 && tcpRtt > int64(cfg.MaxRTTMs) {
+					filteredSlow.Add(1)
 					continue
 				}
 
@@ -538,26 +564,44 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 				case <-pctx.Done():
 					return
 				}
-				colo, rttMs, wsOK, pass := ProbeHTTPAndWS(pctx, ip, port, cfg, dialer)
+				colo, rttMs, pass := ProbeHTTP(pctx, ip, port, cfg, dialer)
 				if !pass {
 					<-tlsSem
 					continue
 				}
-				info, ipErr := ProbeIPPure(pctx, ip, port, dialer)
-				<-tlsSem
-				if ipErr != nil {
+				// 在发起 IPPure 请求前先淘汰超延迟节点，避免慢节点触发 early_stop_clean 或写入上传队列。
+				if cfg.MaxRTTMs > 0 && rttMs > int64(cfg.MaxRTTMs) {
+					<-tlsSem
+					filteredSlow.Add(1)
 					continue
 				}
-				isSelf := selfIP != "" && info.IP == selfIP
-				if isSelf {
+				info, ipErr := ProbeIPPure(pctx, ip, port, dialer)
+				if ipErr != nil {
+					<-tlsSem
+					continue
+				}
+				if selfIP != "" && sameIP(selfIP, info.IP) {
+					<-tlsSem
+					filteredSelf.Add(1)
 					continue // 拦截 self_exit 假出口
 				}
-				if info.FraudScore > cfg.MaxFraudScore {
+				if info.FraudScore >= 0 && info.FraudScore > cfg.MaxFraudScore {
+					<-tlsSem
+					filteredFraud.Add(1)
 					continue
 				}
 				if cfg.OnlyResidential && !info.IsResidential {
+					<-tlsSem
+					filteredRes.Add(1)
 					continue
 				}
+
+				// 仅对通过全部筛选的洁净命中执行 RFC 6455 WS 101 探测，严控流量开销。
+				wsOK := false
+				if cfg.WsProbe {
+					wsOK = ProbeWebSocket(pctx, ip, port, cfg, dialer)
+				}
+				<-tlsSem
 
 				hit := Hit{
 					IP:            ip,
@@ -572,6 +616,7 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 					IsBroadcast:   info.IsBroadcast,
 					IsCFOfficial:  IsCFOfficialIP(net.ParseIP(ip)),
 					ExitIP:        info.IP,
+					ExitIPFamily:  ExitIPFamily(info.IP),
 					IsSelfExit:    false,
 					ProbeMode:     cfg.ProbeMode,
 					WsOK:          wsOK,
@@ -583,6 +628,9 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 				mu.Unlock()
 				if info.IsResidential {
 					resCnt.Add(1)
+				}
+				if wsOK {
+					wsOKCnt.Add(1)
 				}
 				if int(cleanCnt.Add(1)) >= plan.EarlyStop {
 					stopCause.Store("early_stop_clean")
@@ -598,12 +646,12 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 	// 持久化本轮冷却记录与命中结果。
 	_ = AppendSeen(paths.Seen, scannedIP, time.Now().Unix())
 	existingHits := LoadHits(paths.Hits)
-	allHits, _ := MergeAndSaveHits(paths, existingHits, newHits)
+	allHits, _ := MergeAndSaveHitsWithMaxRTT(paths, existingHits, newHits, cfg.MaxRTTMs)
 	if len(newHits) > 0 {
-		// CF 官方段仅保留在本地 hits.jsonl / export_extra.txt，绝不写入 pending_upload.txt 污染上游池。
+		// CF 官方段与未返回风险分的节点 (fraud_score < 0, 如部分 IPv6 出口) 仅保留本地查看，不入队污染上游池。
 		lines := make([]string, 0, len(newHits))
 		for _, h := range newHits {
-			if h.IsCFOfficial {
+			if !ShouldQueueForUpload(h, cfg.MaxFraudScore) {
 				continue
 			}
 			lines = append(lines, FormatExportLine(h))
@@ -655,20 +703,30 @@ func RunOnce(ctx context.Context, paths DataPaths, trigger string) (RunResult, e
 	state.LastRunRegion = region
 	state.LastRunScanned = len(scannedIP)
 	state.LastRunHits = len(newHits)
+	state.LastRunFilteredSlow = int(filteredSlow.Load())
+	state.LastRunFilteredFraud = int(filteredFraud.Load())
+	state.LastRunFilteredRes = int(filteredRes.Load())
+	state.LastRunFilteredSelf = int(filteredSelf.Load())
+	state.LastRunWsOK = int(wsOKCnt.Load())
 	state.NextRunTS = time.Now().Add(nextSleep).Unix()
 	_ = SaveState(paths, state)
 
 	return RunResult{
-		Reason:     reasonStr,
-		Network:    env.Network,
-		Region:     region,
-		Scanned:    len(scannedIP),
-		CleanHits:  len(newHits),
-		ResHits:    int(resCnt.Load()),
-		Uploaded:   uploaded,
-		DurationMs: dur,
-		NextSleep:  nextSleep,
-		NextSleepS: int64(nextSleep.Seconds()),
+		Reason:        reasonStr,
+		Network:       env.Network,
+		Region:        region,
+		Scanned:       len(scannedIP),
+		CleanHits:     len(newHits),
+		ResHits:       int(resCnt.Load()),
+		WsOKHits:      int(wsOKCnt.Load()),
+		FilteredSlow:  int(filteredSlow.Load()),
+		FilteredFraud: int(filteredFraud.Load()),
+		FilteredRes:   int(filteredRes.Load()),
+		FilteredSelf:  int(filteredSelf.Load()),
+		Uploaded:      uploaded,
+		DurationMs:    dur,
+		NextSleep:     nextSleep,
+		NextSleepS:    int64(nextSleep.Seconds()),
 	}, nil
 }
 

@@ -31,4 +31,7 @@
     <color name="chip_checked_fg">#FFFFFF</color>
     <color name="chip_unchecked_bg">#FFFFFF</color>
     <color name="chip_unchecked_fg">#1D1D1F</color>
+
+    <!-- Subtle circular icon button ripple -->
+    <color name="ripple_subtle">#14000000</color>
 </resources>

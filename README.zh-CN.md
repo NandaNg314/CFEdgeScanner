@@ -18,12 +18,12 @@
 
 </div>
 
-## 下载（v1.1.0）
+## 下载（v1.2.0）
 
 | 文件 | 说明 |
 |---|---|
-| `CFEdgeScanner-oss-v1.1.0.apk` | 原生安卓 App（约 2.1 MB，Android 8.0+，纯净通用默认配置） |
-| `CFEdgeScanner-Module-oss-v1.1.0.zip` | 后台静默零 WakeLock Root 模块（`arm64` / `amd64`，兼容 KernelSU / SukiSU / APatch / Magisk） |
+| `CFEdgeScanner-oss-v1.2.0.apk` | 原生安卓 App（约 2.2 MB，Android 8.0+，纯净通用默认配置） |
+| `CFEdgeScanner-Module-oss-v1.2.0.zip` | 后台静默零 WakeLock Root 模块（`arm64` / `amd64`，兼容 KernelSU / SukiSU / APatch / Magisk） |
 | `SHA256SUMS.txt` | 全部发布资产的 SHA-256 校验值 |
 
 前往 [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest) 下载最新版本。
@@ -61,7 +61,13 @@
 
 ## 核心特性
 
-- **三合一高命中初筛引擎（v1.1.0）**：融合公开活跃反代源（经 HTTPS jsDelivr CDN 拉取，App 缓存 12h / 模块缓存 24h 且蜂窝下跳过大源）、活跃 `/24` 同段邻居扩散、高密度精品机房/VPS ASN 与小比例家宽 ISP 探索，交错混排，兼顾极低流量与快速出命中。
+- **v1.2.0 更新亮点**：
+  - **延迟硬门禁（`maxTlsMs` / `max_rtt_ms`）**：App 默认限制 TLS 握手延迟 `<= 1200 ms`（设置与 JSON 导入支持 `200–5000 ms`），模块默认限制 `max_rtt_ms = 1000 ms`；超阈节点在早停计数、二次探测与默认上传前直接拦截。
+  - **IPv4 与 IPv6 出口准确排序与标识**：修复 `my.ippure.com/v1/info` 对 IPv6 出口省略 `fraudScore` 导致的假 `R0`/`R00` 置顶问题（统一映射为 `-1` 并显示 `R--` / `RN/A`，默认洁净上传排除未知风险分）；纯 IPv4 直出节点优先于 IPv6/双栈与未知出口，卡片新增 `IPv4`、`IPv6`、`广播` 标签。
+  - **RFC 6455 WS `101` 校验（默认开启）**：App 与模块默认启用有界超时 WebSocket 握手校验，精准验证 `101` + `Sec-WebSocket-Accept` 并展示 `WS` 标签，对返回 HTTP 200 的通用 trace 节点优雅跳过不误杀。
+  - **IPPure 单次重试与过滤透明化**：瞬时超时/错误自动执行 1 次有界重试（降低 `R--`）；上传/导出卡片实时展示可上传数量与按原因分类的跳过明细（`R--`、`R>60`、高延迟、非真家宽、CF 官方、假出口、`:80`），修复未配置 Worker 时的中英混杂提示。
+  - **移动端 WebUI 与视觉打磨**：窄屏零横向滚动堆叠卡片、对称 2x2 操作栏、地区筛选芯片、二次确认清空冷却池（`--clear-seen`）、三级剪贴板兜底（`navigator.clipboard` -> `execCommand` -> 可选复制弹窗）、冷启动 `window.ksu` 注入竞态自动重试、圆形裁剪图标水波纹与 Apple HIG 单色分段控制器。
+- **三合一高命中初筛引擎（v1.1.0+）**：融合公开活跃反代源（经 HTTPS jsDelivr CDN 拉取，App 缓存 12h / 模块缓存 24h 且蜂窝下跳过大源）、活跃 `/24` 同段邻居扩散、高密度精品机房/VPS ASN 与小比例家宽 ISP 探索，交错混排，兼顾极低流量与快速出命中。
 - **可选 CF 官方优选段（仅本地/导出）**：默认关闭以保持第三方反代队列纯净；在设置 / WebUI 开启后可一并扫描 Cloudflare 官方 15 个 Anycast 段供本地查看与复制导出，**上传 Worker 队列时无条件排除**。
 - **极致轻量原生构建**：纯 Kotlin + 原生 XML View + Material 3（零 Jetpack Compose 依赖负担），Release 开启 R8 混淆与资源裁剪，包体仅约 1.5–3 MB。
 - **零测速低流量探测**：快速 TCP 探活 + 极轻 TLS/HTTP 校验（支持 `GENERIC_TRACE` 校验 `h=` 防 Host 改写，或 `CUSTOM_HTTP` 自定义状态码与响应头关键字校验）+ 可选 RFC 6455 WebSocket 握手校验。
@@ -120,7 +126,7 @@
   4. 核心 4 区（`SG/HK/JP/US`）2 倍权重自动轮转 + 跨 `/24` 随机打散抽样 + 30 天磁盘冷却（自动清理 `>35` 天记录）；
   5. 极轻初筛 + 系统 CA 强校验 `my.ippure.com/v1/info` 辨家宽与拦截 `self_exit` 假出口；
   6. 攒批延迟上传（每批最多 `500` 条 `{"entries":[...]}`，满 `5` 条或满 `30 分钟` 触发，严格仅允许 HTTPS 且禁重定向）。
-- **双语 WebUI 与 Magisk Action**：内置兼容 KernelSU / SukiSU / APatch 的中英双语 WebUI（`webroot/index.html`），支持**后台异步非阻塞启动探测与 2 秒自动状态轮询**（防假超时），以及 Magisk `action.sh` 状态/触发入口。
+- **双语 WebUI 与 Magisk Action**：内置兼容 KernelSU / SukiSU / APatch 的中英双语 WebUI（`webroot/index.html`），支持**后台异步非阻塞启动探测与 2 秒自动状态轮询**（防假超时）、窄屏堆叠卡片、地区筛选芯片、`IPv4`/`IPv6`/`WS`/`广播` 标签、`max_rtt_ms` 控制、二次确认清空冷却池（`--clear-seen`）、三级剪贴板兜底，以及 Magisk `action.sh` 状态/触发入口。
 - **运行时安全写入 Token（严格 `0600`，绝不打入 ZIP）**：
   ```sh
   printf '%s' 'YOUR_BEARER_TOKEN' | su -c '/data/adb/modules/cfedge_scanner/bin/cfedge-daemon --set-token-stdin'
@@ -130,8 +136,8 @@
   python module/build_module.py
   ```
   产物：
-  - `module/dist/CFEdgeScanner-Module-oss-v1.1.0.zip`
-  - `module/dist/CFEdgeScanner-Module-personal-v1.1.0.zip`
+  - `module/dist/CFEdgeScanner-Module-oss-v1.2.0.zip`
+  - `module/dist/CFEdgeScanner-Module-personal-v1.2.0.zip`
 
 ## Worker 与消费端对接指南
 
@@ -144,7 +150,7 @@
      "token": "YOUR_BEARER_TOKEN"
    }
    ```
-   同一 JSON 亦支持可选字段 `sniHost`、`probePath`、`expectStatus`、`expectHeader`。
+   同一 JSON 亦支持可选字段 `sniHost`、`probePath`、`expectStatus`、`expectHeader`、`includeCfOfficial`、`maxTlsMs`。
 
 ## 开源协议
 

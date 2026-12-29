@@ -5,6 +5,7 @@ import io.github.cfedgescanner.core.MiniJson.intOrNull
 import io.github.cfedgescanner.core.MiniJson.stringOrNull
 import io.github.cfedgescanner.model.HitResult
 import io.github.cfedgescanner.model.ImportConfigResult
+import io.github.cfedgescanner.model.ScanConfig
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
@@ -45,16 +46,57 @@ data class IppureInfo(
 )
 
 /**
+ * Structured outcome of upload/export filtering with exact per-reason drop counts.
+ * 上传/导出筛选结果及各拦截原因精确计数。
+ */
+data class UploadFilterResult(
+    val eligible: List<HitResult>,
+    val totalInput: Int,
+    val skippedPort80: Int = 0,
+    val skippedSelfExit: Int = 0,
+    val skippedCfOfficial: Int = 0,
+    val skippedSlow: Int = 0,
+    val skippedUnknownRisk: Int = 0,
+    val skippedHighRisk: Int = 0,
+    val skippedNonResidential: Int = 0,
+    val ipv6EligibleCount: Int = 0
+) {
+    val totalSkipped: Int get() = totalInput - eligible.size
+}
+
+/**
  * Pure-logic HTTP/Trace/WebSocket/IPPure response parsers, sorting and upload filters.
  * 纯逻辑探针响应解析、校验、防假出口识别、排序与上传筛选工具。
  */
 object ProbeParser {
+
+    const val DEFAULT_MAX_TLS_MS = ScanConfig.DEFAULT_MAX_TLS_MS
+    const val MIN_MAX_TLS_MS = 200
+    const val MAX_MAX_TLS_MS = 5000
 
     private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private val COLO_REGEX = Regex("^[A-Z]{3}$")
     private val CF_RAY_COLO_REGEX = Regex("-([A-Za-z]{3})$")
     private val ISO_COUNTRY_REGEX = Regex("^[A-Za-z]{2}$")
     private val RESERVED_COUNTRY_CODES = setOf("XX", "ZZ", "T1", "A1", "A2", "O1")
+    private val IPV6_CHARS_REGEX = Regex("^[0-9a-fA-F:.]+$")
+
+    /**
+     * Returns true if [ip] looks like an IPv6 address literal (no DNS lookup).
+     */
+    fun isIpv6Address(ip: String): Boolean {
+        val clean = ip.trim()
+        if (clean.length < 2 || !clean.contains(':')) return false
+        return IPV6_CHARS_REGEX.matches(clean)
+    }
+
+    /**
+     * Clamps user-configured max TLS handshake latency threshold into safe bounds.
+     */
+    fun normalizeMaxTlsMs(raw: Int?): Int {
+        if (raw == null) return DEFAULT_MAX_TLS_MS
+        return raw.coerceIn(MIN_MAX_TLS_MS, MAX_MAX_TLS_MS)
+    }
 
     /**
      * Returns true if [value] contains any ASCII control char (<= 0x1F, 0x7F) or space (0x20).
@@ -338,9 +380,11 @@ object ProbeParser {
         val expectStatus = obj.intOrNull("expectStatus", "expect_status", "status")?.takeIf { it in 100..599 }
         val expectHeader = obj.stringOrNull("expectHeader", "expect_header", "header")
         val includeCfOfficial = obj.booleanOrNull("includeCfOfficial", "include_cf_official")
+        val maxTlsMs = obj.intOrNull("maxTlsMs", "max_tls_ms", "maxRttMs", "max_rtt_ms")
+            ?.let { normalizeMaxTlsMs(it) }
 
         if (workerUrl == null && token == null && sniHost == null && probePath == null &&
-            expectStatus == null && expectHeader == null && includeCfOfficial == null
+            expectStatus == null && expectHeader == null && includeCfOfficial == null && maxTlsMs == null
         ) {
             return null
         }
@@ -359,27 +403,43 @@ object ProbeParser {
             probePath = probePath,
             expectStatus = expectStatus,
             expectHeader = expectHeader?.trim(),
-            includeCfOfficial = includeCfOfficial
+            includeCfOfficial = includeCfOfficial,
+            maxTlsMs = maxTlsMs
         )
     }
 
     /**
-     * Real-time display sort:
+     * Real-time display sort (prevents IPv6 exit fake R00 and slow nodes from displacing clean IPv4):
      * 1) Non-self-exit before blocked self-exit
-     * 2) True residential (isResidential && !isBroadcast) pinned on top, then broadcast residential, then datacenter
-     * 3) Lower fraudScore first (unknown -1 ranked after scored hits)
-     * 4) Lower TLS latency first
+     * 2) Fast nodes (<= maxTlsMs) before slow nodes (> maxTlsMs)
+     * 3) Exit tier:
+     *    0 = True residential (IPv4/direct exit)
+     *    1 = True residential (IPv6 exit)
+     *    2 = Pure IPv4 direct-exit datacenter
+     *    3 = IPv6 / dual-stack datacenter
+     *    4 = Unknown-exit datacenter (e.g. IPPure timeout / R--)
+     *    5 = Broadcast residential
+     *    6 = Cloudflare official Anycast
+     * 4) Lower fraudScore first (unknown -1 ranked after scored hits)
+     * 5) Lower TLS latency first
      */
-    fun sortHits(hits: List<HitResult>): List<HitResult> {
+    fun sortHits(
+        hits: List<HitResult>,
+        maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+    ): List<HitResult> {
         return hits.sortedWith(
             compareBy<HitResult>(
                 { if (it.isSelfExit) 1 else 0 },
+                { if (it.isSlow(maxTlsMs)) 1 else 0 },
                 {
                     when {
-                        it.isTrueResidential && !it.isCfOfficial -> 0
-                        !it.isCfOfficial && !it.isResidential -> 1
-                        !it.isCfOfficial && it.isResidential -> 2
-                        else -> 3
+                        it.isCfOfficial -> 6
+                        it.isTrueResidential && !it.isIpv6Exit -> 0
+                        it.isTrueResidential -> 1
+                        !it.isResidential && it.isDirectIpv4Exit -> 2
+                        !it.isResidential && it.isIpv6Exit -> 3
+                        !it.isResidential -> 4
+                        else -> 5
                     }
                 },
                 { if (it.fraudScore in 0..100) it.fraudScore else 101 },
@@ -390,25 +450,77 @@ object ProbeParser {
     }
 
     /**
+     * Filters hits eligible for Worker upload / export and returns exact drop counts per reason.
+     * - ALWAYS blocks port 80, self-exit false positives, and official Cloudflare Anycast IPs
+     * - Enforces maxTlsMs latency gate when maxTlsMs > 0
+     * - Optional clean filter: fraudScore in 0..60 (separates unknown R-- from high-risk R>60)
+     * - Optional true-residential filter: isResidential && !isBroadcast
+     */
+    fun filterHitsWithStats(
+        hits: List<HitResult>,
+        onlyClean: Boolean,
+        onlyResidential: Boolean,
+        maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+    ): UploadFilterResult {
+        val sorted = sortHits(hits, maxTlsMs)
+        val eligible = ArrayList<HitResult>(sorted.size)
+        var skippedPort80 = 0
+        var skippedSelfExit = 0
+        var skippedCfOfficial = 0
+        var skippedSlow = 0
+        var skippedUnknownRisk = 0
+        var skippedHighRisk = 0
+        var skippedNonResidential = 0
+        var ipv6Eligible = 0
+
+        for (hit in sorted) {
+            when {
+                hit.port == 80 -> skippedPort80++
+                hit.isSelfExit -> skippedSelfExit++
+                hit.isCfOfficial -> skippedCfOfficial++
+                hit.isSlow(maxTlsMs) -> skippedSlow++
+                onlyClean && hit.fraudScore !in 0..100 -> skippedUnknownRisk++
+                onlyClean && hit.fraudScore > 60 -> skippedHighRisk++
+                onlyResidential && !hit.isTrueResidential -> skippedNonResidential++
+                else -> {
+                    eligible.add(hit)
+                    if (hit.isIpv6Exit) ipv6Eligible++
+                }
+            }
+        }
+
+        return UploadFilterResult(
+            eligible = eligible,
+            totalInput = hits.size,
+            skippedPort80 = skippedPort80,
+            skippedSelfExit = skippedSelfExit,
+            skippedCfOfficial = skippedCfOfficial,
+            skippedSlow = skippedSlow,
+            skippedUnknownRisk = skippedUnknownRisk,
+            skippedHighRisk = skippedHighRisk,
+            skippedNonResidential = skippedNonResidential,
+            ipv6EligibleCount = ipv6Eligible
+        )
+    }
+
+    /**
      * Filters hits eligible for Worker upload:
      * - ALWAYS blocks port 80, self-exit false positives, and official Cloudflare Anycast IPs
+     * - Enforces maxTlsMs latency gate when maxTlsMs > 0
      * - Optional clean filter: fraudScore in 0..60
      * - Optional true-residential filter: isResidential && !isBroadcast
      */
     fun filterHitsForUpload(
         hits: List<HitResult>,
         onlyClean: Boolean,
-        onlyResidential: Boolean
-    ): List<HitResult> {
-        return sortHits(hits).filter { hit ->
-            if (hit.port == 80) return@filter false
-            if (hit.isSelfExit) return@filter false
-            if (hit.isCfOfficial) return@filter false
-            if (onlyClean && hit.fraudScore !in 0..60) return@filter false
-            if (onlyResidential && !hit.isTrueResidential) return@filter false
-            true
-        }
-    }
+        onlyResidential: Boolean,
+        maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+    ): List<HitResult> = filterHitsWithStats(
+        hits = hits,
+        onlyClean = onlyClean,
+        onlyResidential = onlyResidential,
+        maxTlsMs = maxTlsMs
+    ).eligible
 
     /**
      * Formats a hit line for extra.txt / Worker ingest: ip:port#cc=XX
@@ -426,7 +538,7 @@ object ProbeParser {
     /**
      * Formats a hit line with human-readable remark metadata.
      */
-    fun formatDetailedLine(hit: HitResult): String {
+    fun formatDetailedLine(hit: HitResult, maxTlsMs: Int = DEFAULT_MAX_TLS_MS): String {
         val cc = hit.realCountry.trim().uppercase().ifEmpty { hit.colo.ifEmpty { "XX" } }
         val kind = when {
             hit.isSelfExit -> "SELF"
@@ -436,6 +548,13 @@ object ProbeParser {
             else -> "DC"
         }
         val risk = if (hit.fraudScore in 0..100) "R${hit.fraudScore.toString().padStart(2, '0')}" else "R--"
-        return "${hit.ip}:${hit.port}#${cc}_${kind}_${risk}_${hit.tlsMs}ms"
+        val family = when {
+            hit.isIpv6Exit -> "_IPv6"
+            hit.isDirectIpv4Exit -> "_IPv4"
+            else -> ""
+        }
+        val ws = if (hit.wsOk) "_WS" else ""
+        val slow = if (hit.isSlow(maxTlsMs)) "_SLOW" else ""
+        return "${hit.ip}:${hit.port}#${cc}_${kind}_${risk}${family}${ws}${slow}_${hit.tlsMs}ms"
     }
 }

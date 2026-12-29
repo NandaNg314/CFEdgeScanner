@@ -3,6 +3,8 @@
     <style name="Theme.CFEdgeScanner" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/accent_primary</item>
         <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">@color/chip_checked_bg</item>
+        <item name="colorOnSecondaryContainer">@color/chip_checked_fg</item>
         <item name="colorSurface">@color/bg_surface</item>
         <item name="colorOnSurface">@color/text_primary</item>
         <item name="colorOnSurfaceVariant">@color/text_secondary</item>

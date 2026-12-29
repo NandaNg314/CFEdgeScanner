@@ -32,9 +32,14 @@ type State struct {
 	LastRunDurationMs int64   `json:"last_run_duration_ms"`
 	LastRunNetwork    string  `json:"last_run_network"`
 	LastRunRegion     string  `json:"last_run_region"`
-	LastRunScanned    int     `json:"last_run_scanned"`
-	LastRunHits       int     `json:"last_run_hits"`
-	LastUploadTS      int64   `json:"last_upload_ts"`
+	LastRunScanned       int     `json:"last_run_scanned"`
+	LastRunHits          int     `json:"last_run_hits"`
+	LastRunFilteredSlow  int     `json:"last_run_filtered_slow"`
+	LastRunFilteredFraud int     `json:"last_run_filtered_fraud"`
+	LastRunFilteredRes   int     `json:"last_run_filtered_res"`
+	LastRunFilteredSelf  int     `json:"last_run_filtered_self"`
+	LastRunWsOK          int     `json:"last_run_ws_ok"`
+	LastUploadTS         int64   `json:"last_upload_ts"`
 	LastUploadStatus  string  `json:"last_upload_status"`
 	LastUploadCount   int     `json:"last_upload_count"`
 	SelfIP            string  `json:"self_ip"`
@@ -230,6 +235,16 @@ func FormatExportLine(h Hit) string {
 	return fmt.Sprintf("%s:%d#cc=%s", h.IP, h.Port, cc)
 }
 
+// NormalizeHit 为旧版记录补齐 exit_ip_family 字段。
+func NormalizeHit(h *Hit) {
+	if h == nil {
+		return
+	}
+	if h.ExitIPFamily == "" && h.ExitIP != "" {
+		h.ExitIPFamily = ExitIPFamily(h.ExitIP)
+	}
+}
+
 // LoadHits 读取 hits.jsonl。
 func LoadHits(path string) []Hit {
 	f, err := os.Open(path)
@@ -248,20 +263,28 @@ func LoadHits(path string) []Hit {
 		}
 		var h Hit
 		if err := json.Unmarshal([]byte(line), &h); err == nil && h.IP != "" {
+			NormalizeHit(&h)
 			hits = append(hits, h)
 		}
 	}
 	return hits
 }
 
-// MergeAndSaveHits 按 ip:port 去重保留最新记录，家宽置顶并按欺诈分/延迟排序，最多保留 200 条。
+// MergeAndSaveHits 按 ip:port 去重保留最新记录，使用默认延迟门槛排序，最多保留 200 条。
 func MergeAndSaveHits(paths DataPaths, existing, added []Hit) ([]Hit, error) {
+	return MergeAndSaveHitsWithMaxRTT(paths, existing, added, DefaultMaxRTTMs)
+}
+
+// MergeAndSaveHitsWithMaxRTT 按 ip:port 去重并依速度门槛、纯 IPv4 出口优先、家宽与欺诈分排序，最多保留 200 条。
+func MergeAndSaveHitsWithMaxRTT(paths DataPaths, existing, added []Hit, maxRTTMs int) ([]Hit, error) {
 	byKey := make(map[string]Hit, len(existing)+len(added))
 	for _, h := range existing {
+		NormalizeHit(&h)
 		k := fmt.Sprintf("%s:%d", h.IP, h.Port)
 		byKey[k] = h
 	}
 	for _, h := range added {
+		NormalizeHit(&h)
 		k := fmt.Sprintf("%s:%d", h.IP, h.Port)
 		if prev, ok := byKey[k]; !ok || h.Timestamp >= prev.Timestamp {
 			byKey[k] = h
@@ -271,7 +294,7 @@ func MergeAndSaveHits(paths DataPaths, existing, added []Hit) ([]Hit, error) {
 	for _, h := range byKey {
 		merged = append(merged, h)
 	}
-	sortHits(merged)
+	sortHitsWithMaxRTT(merged, maxRTTMs)
 	if len(merged) > MaxHitsStored {
 		merged = merged[:MaxHitsStored]
 	}
@@ -294,14 +317,58 @@ func MergeAndSaveHits(paths DataPaths, existing, added []Hit) ([]Hit, error) {
 	return merged, nil
 }
 
+func exitFamilyRank(h Hit) int {
+	fam := h.ExitIPFamily
+	if fam == "" && h.ExitIP != "" {
+		fam = ExitIPFamily(h.ExitIP)
+	}
+	switch fam {
+	case "ipv4":
+		return 0
+	case "ipv6":
+		return 1
+	default:
+		return 2
+	}
+}
+
 func sortHits(hits []Hit) {
+	sortHitsWithMaxRTT(hits, DefaultMaxRTTMs)
+}
+
+func sortHitsWithMaxRTT(hits []Hit, maxRTTMs int) {
 	sort.Slice(hits, func(i, j int) bool {
+		// 1. 超过 max_rtt_ms 的历史慢节点沉底
+		if maxRTTMs > 0 {
+			slowI := hits[i].RTTMs > int64(maxRTTMs)
+			slowJ := hits[j].RTTMs > int64(maxRTTMs)
+			if slowI != slowJ {
+				return !slowI
+			}
+		}
+		// 2. 纯 IPv4 直连出口优先于 IPv6（规避 IPv6 假 fraud_score=0 挤占榜首）及未知地址族
+		fi, fj := exitFamilyRank(hits[i]), exitFamilyRank(hits[j])
+		if fi != fj {
+			return fi < fj
+		}
+		// 3. 家宽优先于机房
 		if hits[i].IsResidential != hits[j].IsResidential {
 			return hits[i].IsResidential
+		}
+		// 4. 已知合法欺诈分 (>=0) 优先于未知 (-1)，再按分数升序
+		knownI := hits[i].FraudScore >= 0
+		knownJ := hits[j].FraudScore >= 0
+		if knownI != knownJ {
+			return knownI
 		}
 		if hits[i].FraudScore != hits[j].FraudScore {
 			return hits[i].FraudScore < hits[j].FraudScore
 		}
+		// 5. 通过 RFC 6455 WS 101 验证优先
+		if hits[i].WsOK != hits[j].WsOK {
+			return hits[i].WsOK
+		}
+		// 6. 延迟升序，最后按时间倒序
 		if hits[i].RTTMs != hits[j].RTTMs {
 			return hits[i].RTTMs < hits[j].RTTMs
 		}

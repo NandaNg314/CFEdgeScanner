@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,13 +20,21 @@ import (
 )
 
 const (
-	TCPProbeTimeout  = 1500 * time.Millisecond
-	TLSProbeTimeout  = 4000 * time.Millisecond
-	HTTPProbeTimeout = 4000 * time.Millisecond
-	SelfIPCacheTTL   = 6 * 3600
-	wsMagicGUID      = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	defaultTraceSNI  = "speed.cloudflare.com"
+	TCPProbeTimeout      = 1500 * time.Millisecond
+	TLSProbeTimeout      = 4000 * time.Millisecond
+	HTTPProbeTimeout     = 4000 * time.Millisecond
+	WSProbeTimeout       = 4000 * time.Millisecond
+	IPPureAttemptTimeout = 5000 * time.Millisecond
+	IPPureMaxAttempts    = 2
+	IPPureRetryBackoff   = 200 * time.Millisecond
+	DefaultMaxRTTMs      = 1000
+	SelfIPCacheTTL       = 6 * 3600
+	wsMagicGUID          = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	defaultTraceSNI      = "speed.cloudflare.com"
 )
+
+// tlsRootCAsFn 可在单元测试中替换为本地 httptest CA 池，生产环境恒为 GetRootCAs。
+var tlsRootCAsFn func() *x509.CertPool = GetRootCAs
 
 // Hit 记录通过初筛与 IPPure 风险校验的可用节点。
 type Hit struct {
@@ -41,11 +50,33 @@ type Hit struct {
 	IsBroadcast   bool   `json:"is_broadcast"`
 	IsCFOfficial  bool   `json:"is_cf_official"`
 	ExitIP        string `json:"exit_ip"`
+	ExitIPFamily  string `json:"exit_ip_family"`
 	IsSelfExit    bool   `json:"is_self_exit"`
 	ProbeMode     string `json:"probe_mode"`
 	WsOK          bool   `json:"ws_ok"`
 	Timestamp     int64  `json:"timestamp"`
 	Region        string `json:"region"`
+}
+
+// ExitIPFamily 返回出口 IP 地址族（"ipv4" / "ipv6" / ""）。
+func ExitIPFamily(exitIP string) string {
+	parsed := net.ParseIP(strings.TrimSpace(exitIP))
+	if parsed == nil {
+		return ""
+	}
+	if parsed.To4() != nil {
+		return "ipv4"
+	}
+	return "ipv6"
+}
+
+func sameIP(a, b string) bool {
+	pa := net.ParseIP(strings.TrimSpace(a))
+	pb := net.ParseIP(strings.TrimSpace(b))
+	if pa != nil && pb != nil {
+		return pa.Equal(pb)
+	}
+	return strings.TrimSpace(a) != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // IPPureInfo 映射 my.ippure.com/v1/info 响应字段。
@@ -154,16 +185,36 @@ func VerifyCustomHTTP(status int, headers http.Header, expectStatus int, expectH
 }
 
 // ParseIPPureJSON 解析 my.ippure.com/v1/info 响应体。
+// 若响应缺失或 null fraudScore，显式标记为 -1，避免被误当成 0 分极洁净节点。
 func ParseIPPureJSON(data []byte) (IPPureInfo, error) {
-	var info IPPureInfo
-	if err := json.Unmarshal(data, &info); err != nil {
-		return info, err
+	var raw struct {
+		IP            string `json:"ip"`
+		FraudScore    *int   `json:"fraudScore"`
+		IsResidential bool   `json:"isResidential"`
+		IsBroadcast   bool   `json:"isBroadcast"`
+		CountryCode   string `json:"countryCode"`
+		ASN           int    `json:"asn"`
+		AsOrg         string `json:"asOrganization"`
 	}
-	if strings.TrimSpace(info.IP) == "" {
-		return info, errors.New("ippure response missing ip")
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return IPPureInfo{}, err
 	}
-	info.CountryCode = strings.ToUpper(strings.TrimSpace(info.CountryCode))
-	return info, nil
+	if strings.TrimSpace(raw.IP) == "" {
+		return IPPureInfo{}, errors.New("ippure response missing ip")
+	}
+	fraudScore := -1
+	if raw.FraudScore != nil {
+		fraudScore = *raw.FraudScore
+	}
+	return IPPureInfo{
+		IP:            strings.TrimSpace(raw.IP),
+		FraudScore:    fraudScore,
+		IsResidential: raw.IsResidential,
+		IsBroadcast:   raw.IsBroadcast,
+		CountryCode:   strings.ToUpper(strings.TrimSpace(raw.CountryCode)),
+		ASN:           raw.ASN,
+		AsOrg:         raw.AsOrg,
+	}, nil
 }
 
 // EffectiveSNI 返回当前模式实际使用的 SNI 域名。
@@ -195,7 +246,13 @@ func FetchSelfIP(ctx context.Context, state *State, dialer *CountingDialer) stri
 		TLSHandshakeTimeout: 3 * time.Second,
 		DisableKeepAlives:   true,
 	}
-	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   3 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	// 1. 主源：my.ippure.com/v1/info
 	if ip := fetchIPFromIPPure(ctx, client, "https://my.ippure.com/v1/info"); ip != "" {
@@ -321,8 +378,8 @@ func TCPReachable(ctx context.Context, ip string, port int, dialer *CountingDial
 	return time.Since(start).Milliseconds(), nil
 }
 
-// ProbeHTTPAndWS 对通过 TCP 的节点执行 HTTP 初筛及可选 RFC 6455 WS 握手验证。
-func ProbeHTTPAndWS(ctx context.Context, ip string, port int, cfg Config, dialer *CountingDialer) (colo string, rttMs int64, wsOK bool, ok bool) {
+// ProbeHTTP 对通过 TCP 的节点执行 TLS+HTTP 初筛（不附带 WS 握手，便于先做延迟与 IPPure 筛选）。
+func ProbeHTTP(ctx context.Context, ip string, port int, cfg Config, dialer *CountingDialer) (colo string, rttMs int64, ok bool) {
 	sni := EffectiveSNI(cfg)
 	path := cfg.ProbePath
 	if cfg.ProbeMode == "GENERIC_TRACE" {
@@ -336,7 +393,7 @@ func ProbeHTTPAndWS(ctx context.Context, ip string, port int, cfg Config, dialer
 	start := time.Now()
 	status, hdrs, body, err := doSingleTLSHTTPGet(pctx, addr, sni, path, dialer)
 	if err != nil {
-		return "", 0, false, false
+		return "", 0, false
 	}
 	rttMs = time.Since(start).Milliseconds()
 
@@ -346,11 +403,32 @@ func ProbeHTTPAndWS(ctx context.Context, ip string, port int, cfg Config, dialer
 		colo, ok = VerifyCustomHTTP(status, hdrs, cfg.ExpectStatus, cfg.ExpectHeader)
 	}
 	if !ok {
+		return "", rttMs, false
+	}
+	return colo, rttMs, true
+}
+
+// ProbeWebSocket 对候选节点执行带独立超时与流量计费保护的 RFC 6455 Upgrade 校验。
+func ProbeWebSocket(ctx context.Context, ip string, port int, cfg Config, dialer *CountingDialer) bool {
+	if dialer != nil && dialer.Meter != nil {
+		if ok, _ := dialer.Meter.CheckCurrentBudget(); !ok {
+			return false
+		}
+	}
+	wctx, cancel := context.WithTimeout(ctx, WSProbeTimeout)
+	defer cancel()
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	return probeWebSocket(wctx, addr, EffectiveSNI(cfg), cfg.WsPath, dialer)
+}
+
+// ProbeHTTPAndWS 对通过 TCP 的节点执行 HTTP 初筛及可选 RFC 6455 WS 握手验证。
+func ProbeHTTPAndWS(ctx context.Context, ip string, port int, cfg Config, dialer *CountingDialer) (colo string, rttMs int64, wsOK bool, ok bool) {
+	colo, rttMs, ok = ProbeHTTP(ctx, ip, port, cfg, dialer)
+	if !ok {
 		return "", rttMs, false, false
 	}
-
 	if cfg.WsProbe {
-		if !probeWebSocket(pctx, addr, sni, cfg.WsPath, dialer) {
+		if !ProbeWebSocket(ctx, ip, port, cfg, dialer) {
 			return colo, rttMs, false, false
 		}
 		wsOK = true
@@ -368,7 +446,7 @@ func doSingleTLSHTTPGet(ctx context.Context, addr, serverName, reqPath string, d
 	}
 	tlsConn := tls.Client(rawConn, &tls.Config{
 		ServerName: serverName,
-		RootCAs:    GetRootCAs(),
+		RootCAs:    tlsRootCAsFn(),
 		MinVersion: tls.VersionTLS12,
 	})
 	defer tlsConn.Close()
@@ -405,7 +483,7 @@ func probeWebSocket(ctx context.Context, addr, serverName, wsPath string, dialer
 	}
 	tlsConn := tls.Client(rawConn, &tls.Config{
 		ServerName: serverName,
-		RootCAs:    GetRootCAs(),
+		RootCAs:    tlsRootCAsFn(),
 		MinVersion: tls.VersionTLS12,
 	})
 	defer tlsConn.Close()
@@ -436,7 +514,10 @@ func probeWebSocket(ctx context.Context, addr, serverName, wsPath string, dialer
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Sec-WebSocket-Accept")), expectedAccept) {
+	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	if strings.TrimSpace(resp.Header.Get("Sec-WebSocket-Accept")) != expectedAccept {
 		return false
 	}
 	if !strings.Contains(strings.ToLower(resp.Header.Get("Server")), "cloudflare") && strings.TrimSpace(resp.Header.Get("Cf-Ray")) == "" {
@@ -446,16 +527,59 @@ func probeWebSocket(ctx context.Context, addr, serverName, wsPath string, dialer
 }
 
 // ProbeIPPure 通过候选入口直连 my.ippure.com/v1/info（真实 CA 验证），识别出口 IP、家宽与欺诈分。
+// 遇到瞬时网络超时或 5xx 时最多重试 1 次（严格受 ctx 与流量预算约束）。
 func ProbeIPPure(ctx context.Context, ip string, port int, dialer *CountingDialer) (IPPureInfo, error) {
-	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
-	status, _, body, err := doSingleTLSHTTPGet(pctx, addr, "my.ippure.com", "/v1/info", dialer)
-	if err != nil {
-		return IPPureInfo{}, err
+	return probeIPPureTarget(ctx, addr, "my.ippure.com", "/v1/info", dialer)
+}
+
+func probeIPPureTarget(ctx context.Context, addr, host, reqPath string, dialer *CountingDialer) (IPPureInfo, error) {
+	var lastErr error
+	for attempt := 0; attempt < IPPureMaxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return IPPureInfo{}, lastErr
+			}
+			return IPPureInfo{}, ctx.Err()
+		}
+		if attempt > 0 {
+			if dialer != nil && dialer.Meter != nil {
+				if ok, reason := dialer.Meter.CheckCurrentBudget(); !ok {
+					return IPPureInfo{}, &BudgetExceededError{Reason: reason}
+				}
+			}
+			bt := time.NewTimer(IPPureRetryBackoff)
+			select {
+			case <-bt.C:
+			case <-ctx.Done():
+				bt.Stop()
+				if lastErr != nil {
+					return IPPureInfo{}, lastErr
+				}
+				return IPPureInfo{}, ctx.Err()
+			}
+		}
+
+		pctx, cancel := context.WithTimeout(ctx, IPPureAttemptTimeout)
+		status, _, body, err := doSingleTLSHTTPGet(pctx, addr, host, reqPath, dialer)
+		cancel()
+
+		if err != nil {
+			lastErr = err
+			var budgetErr *BudgetExceededError
+			if errors.As(err, &budgetErr) {
+				return IPPureInfo{}, err
+			}
+			continue
+		}
+		if status == http.StatusOK {
+			return ParseIPPureJSON([]byte(body))
+		}
+		lastErr = fmt.Errorf("ippure status %d", status)
+		// 仅对 5xx 服务端瞬时错误重试，4xx 不盲重试。
+		if status < 500 {
+			return IPPureInfo{}, lastErr
+		}
 	}
-	if status != http.StatusOK {
-		return IPPureInfo{}, fmt.Errorf("ippure status %d", status)
-	}
-	return ParseIPPureJSON([]byte(body))
+	return IPPureInfo{}, lastErr
 }

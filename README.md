@@ -18,12 +18,12 @@ Native Kotlin App · Zero-WakeLock Root Module · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.1.0)
+## Download (v1.2.0)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.1.0.apk` | Native Android app (~2.1 MB, Android 8.0+, generic open-source defaults) |
-| `CFEdgeScanner-Module-oss-v1.1.0.zip` | Silent zero-WakeLock Root module (`arm64` / `amd64`, KernelSU / SukiSU / APatch / Magisk) |
+| `CFEdgeScanner-oss-v1.2.0.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-Module-oss-v1.2.0.zip` | Silent zero-WakeLock Root module (`arm64` / `amd64`, KernelSU / SukiSU / APatch / Magisk) |
 | `SHA256SUMS.txt` | SHA-256 checksums for all release artifacts |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -61,7 +61,13 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **Hybrid High-Hit Candidate Engine (v1.1.0)**: Combines curated active public ProxyIP feeds (cached 12h/24h via HTTPS jsDelivr CDN, skipping large feeds on cellular), active `/24` neighbor expansion, high-density IDC/VPS ASNs, and small-ratio residential ISP exploration — interleaved so real hits surface within seconds while staying lightweight.
+- **What's New in v1.2.0**:
+  - **Latency Gating (`maxTlsMs` / `max_rtt_ms`)**: App enforces configurable max TLS handshake latency (default `1200 ms`, `200–5000 ms` in Settings/JSON import) and Module enforces `max_rtt_ms` (default `1000 ms`) before early-stop, secondary probes, and default uploads.
+  - **IPv4 vs. IPv6 Exit Integrity**: Fixes missing `fraudScore` fields on IPv6 exits from `my.ippure.com/v1/info` (never mapped to fake `R0`/`R00`; explicitly shown as `R--` / `RN/A` and excluded from default clean uploads). Ranks pure IPv4 direct-exit nodes ahead of IPv6/dual-stack and unknown-exit nodes, with explicit `IPv4` / `IPv6` / `Broadcast` badges.
+  - **Smart RFC 6455 WS `101` Check (Default ON)**: Enabled by default in both App and Module with bounded timeouts, verifying `101 Switching Protocols` + `Sec-WebSocket-Accept` cleanly and rendering `WS` badges without false-dropping non-WS trace endpoints.
+  - **IPPure Retry & Upload Transparency**: Adds 1 bounded retry (`retryOnceOnNull` / `ProbeIPPure`) on transient errors, exact per-reason upload filter skip counts (`R--`, `R>60`, `slow`, `non-res`, `CF`, `self-exit`, `:80`), localized unconfigured-Worker feedback, and contextual empty-state hints.
+  - **Mobile WebUI & Visual Polish**: Zero-horizontal-scroll stacked hit cards on narrow screens, symmetric 2x2 action grid, region filter chips, two-tap `Clear Cooldown` (`--clear-seen`), 3-tier clipboard copy (`navigator.clipboard` -> `execCommand` -> selectable modal), auto-retry on cold-open `window.ksu` race, clipped circular icon ripples, and monochrome Apple HIG segmented controls.
+- **Hybrid High-Hit Candidate Engine (v1.1.0+)**: Combines curated active public ProxyIP feeds (cached 12h/24h via HTTPS jsDelivr CDN, skipping large feeds on cellular), active `/24` neighbor expansion, high-density IDC/VPS ASNs, and small-ratio residential ISP exploration — interleaved so real hits surface within seconds while staying lightweight.
 - **Optional CF Official Ranges (Local/Export Only)**: Disabled by default to keep third-party ProxyIP queues clean. When toggled on in Settings / WebUI, Cloudflare official Anycast ranges are scanned for local display and export, and **unconditionally excluded from Worker `/ingest` uploads**.
 - **Minimal Native Footprint**: Pure Kotlin + XML ViewBinding + Material 3 (no Jetpack Compose overhead), R8 minified & resource-shrunk release APKs (~1.5–3 MB).
 - **Zero Speed-Test Design**: Lightweight TCP connectivity + minimal TLS/HTTP verification (`GENERIC_TRACE` with `h=` host rewrite protection or `CUSTOM_HTTP` status/header match) + optional RFC 6455 WebSocket upgrade verification.
@@ -120,7 +126,7 @@ For rooted Android devices (**KernelSU / SukiSU / APatch / Magisk**), a standalo
   4. Weighted core-region rotation (`SG/HK/JP/US` 2x) + cross-`/24` shuffled sampling + 30-day disk cooldown (`seen_ips.tsv`, auto-prunes >35 days).
   5. Minimal probe + real CA-verified `my.ippure.com/v1/info` + self-exit blocking.
   6. Deferred batch upload (500-item `{"entries":[...]}` chunks, `>=5` items or `>=30m`, HTTPS-only with redirects disabled).
-- **WebUI & Magisk Action**: Bilingual KernelSU/SukiSU/APatch WebUI (`webroot/index.html`) with **non-blocking background probe launch and live 2s polling** (`probing` lock status), plus Magisk `action.sh` summary/trigger.
+- **WebUI & Magisk Action**: Bilingual KernelSU/SukiSU/APatch WebUI (`webroot/index.html`) with **non-blocking background probe launch and live 2s polling** (`probing` lock status), mobile stacked hit cards, region filter chips, `IPv4`/`IPv6`/`WS`/`Broadcast` badges, `max_rtt_ms` control, two-tap cooldown clear (`--clear-seen`), 3-tier clipboard fallback, plus Magisk `action.sh` summary/trigger.
 - **Runtime Token Setup (strictly `0600`, never bundled in ZIP)**:
   ```sh
   printf '%s' 'YOUR_BEARER_TOKEN' | su -c '/data/adb/modules/cfedge_scanner/bin/cfedge-daemon --set-token-stdin'
@@ -130,8 +136,8 @@ For rooted Android devices (**KernelSU / SukiSU / APatch / Magisk**), a standalo
   python module/build_module.py
   ```
   Outputs:
-  - `module/dist/CFEdgeScanner-Module-oss-v1.1.0.zip`
-  - `module/dist/CFEdgeScanner-Module-personal-v1.1.0.zip`
+  - `module/dist/CFEdgeScanner-Module-oss-v1.2.0.zip`
+  - `module/dist/CFEdgeScanner-Module-personal-v1.2.0.zip`
 
 ## Worker & Consumer Integration
 
@@ -144,7 +150,7 @@ For rooted Android devices (**KernelSU / SukiSU / APatch / Magisk**), a standalo
      "token": "YOUR_BEARER_TOKEN"
    }
    ```
-   Optional keys (`sniHost`, `probePath`, `expectStatus`, `expectHeader`) are also supported in the same JSON payload.
+   Optional keys (`sniHost`, `probePath`, `expectStatus`, `expectHeader`, `includeCfOfficial`, `maxTlsMs`) are also supported in the same JSON payload.
 
 ## License
 

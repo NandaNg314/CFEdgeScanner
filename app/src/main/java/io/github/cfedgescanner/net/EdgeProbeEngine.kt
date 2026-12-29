@@ -4,9 +4,11 @@ import io.github.cfedgescanner.core.IpFilter
 import io.github.cfedgescanner.core.IppureInfo
 import io.github.cfedgescanner.core.ProbeParser
 import io.github.cfedgescanner.model.ProbeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -112,6 +114,8 @@ class EdgeProbeEngine {
             socket.connect(InetSocketAddress(ip, port), timeoutMs)
             val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).toInt().coerceAtLeast(1)
             elapsedMs
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             null
         } finally {
@@ -156,12 +160,12 @@ class EdgeProbeEngine {
         }
         try {
             rawSocket.tcpNoDelay = true
-            rawSocket.soTimeout = TLS_READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, port), TLS_CONNECT_TIMEOUT_MS)
+            rawSocket.soTimeout = WS_READ_TIMEOUT_MS
+            rawSocket.connect(InetSocketAddress(ip, port), WS_CONNECT_TIMEOUT_MS)
 
             val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
             sslSocketRef.set(wrapped)
-            wrapped.soTimeout = TLS_READ_TIMEOUT_MS
+            wrapped.soTimeout = WS_READ_TIMEOUT_MS
             val params = wrapped.sslParameters
             params.serverNames = listOf(SNIHostName(cleanHost))
             params.endpointIdentificationAlgorithm = "HTTPS"
@@ -205,6 +209,8 @@ class EdgeProbeEngine {
                 colo = validation.colo,
                 reason = validation.reason
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             TlsProbeOutcome(false, reason = t.message ?: t.javaClass.simpleName)
         } finally {
@@ -237,12 +243,12 @@ class EdgeProbeEngine {
         }
         try {
             rawSocket.tcpNoDelay = true
-            rawSocket.soTimeout = TLS_READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, port), TLS_CONNECT_TIMEOUT_MS)
+            rawSocket.soTimeout = WS_READ_TIMEOUT_MS
+            rawSocket.connect(InetSocketAddress(ip, port), WS_CONNECT_TIMEOUT_MS)
 
             val wrapped = defaultSslFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
             sslSocketRef.set(wrapped)
-            wrapped.soTimeout = TLS_READ_TIMEOUT_MS
+            wrapped.soTimeout = WS_READ_TIMEOUT_MS
             val params = wrapped.sslParameters
             params.serverNames = listOf(SNIHostName(cleanHost))
             params.endpointIdentificationAlgorithm = "HTTPS"
@@ -278,6 +284,8 @@ class EdgeProbeEngine {
             )
             val parsed = ProbeParser.parseHttpResponse(headText) ?: return@withContext false
             ProbeParser.validateWebSocketHandshake(parsed, wsKey)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             false
         } finally {
@@ -289,6 +297,7 @@ class EdgeProbeEngine {
 
     /**
      * Real-time residential & exit IP inspection via target ip:port -> my.ippure.com/v1/info.
+     * Uses tuned timeouts and 1 bounded retry to minimize transient fraudScore=-1 (R--) outcomes.
      * Strictly enforces default system CA trust and HostnameVerifier for "my.ippure.com".
      */
     suspend fun probeIppure(
@@ -296,6 +305,17 @@ class EdgeProbeEngine {
         port: Int,
         selfPublicIp: String?
     ): IppureInfo? = withContext(Dispatchers.IO) {
+        retryOnceOnNull(delayMs = IPPURE_RETRY_DELAY_MS) {
+            currentCoroutineContext().ensureActive()
+            probeIppureOnce(ip, port, selfPublicIp)
+        }
+    }
+
+    private suspend fun probeIppureOnce(
+        ip: String,
+        port: Int,
+        selfPublicIp: String?
+    ): IppureInfo? {
         currentCoroutineContext().ensureActive()
         val rawSocket = Socket()
         val sslSocketRef = AtomicReference<SSLSocket?>(null)
@@ -303,10 +323,10 @@ class EdgeProbeEngine {
             runCatching { sslSocketRef.get()?.close() }
             runCatching { rawSocket.close() }
         }
-        try {
+        return try {
             rawSocket.tcpNoDelay = true
             rawSocket.soTimeout = IPPURE_READ_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(ip, port), TLS_CONNECT_TIMEOUT_MS)
+            rawSocket.connect(InetSocketAddress(ip, port), IPPURE_CONNECT_TIMEOUT_MS)
 
             val wrapped = defaultSslFactory.createSocket(rawSocket, IPPURE_HOST, port, true) as SSLSocket
             sslSocketRef.set(wrapped)
@@ -318,7 +338,7 @@ class EdgeProbeEngine {
 
             wrapped.startHandshake()
             if (!defaultHostnameVerifier.verify(IPPURE_HOST, wrapped.session)) {
-                return@withContext null
+                return null
             }
 
             val req = buildString {
@@ -337,9 +357,11 @@ class EdgeProbeEngine {
                 maxBytes = MAX_IPPURE_READ_BYTES,
                 stopAfterHeaders = false
             )
-            val parsed = ProbeParser.parseHttpResponse(rawResponse) ?: return@withContext null
-            if (parsed.statusCode != 200) return@withContext null
+            val parsed = ProbeParser.parseHttpResponse(rawResponse) ?: return null
+            if (parsed.statusCode != 200) return null
             ProbeParser.parseIppureInfo(parsed.body, selfPublicIp)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             null
         } finally {
@@ -378,6 +400,8 @@ class EdgeProbeEngine {
                 }
                 out.toString(Charsets.UTF_8.name())
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             null
         } finally {
@@ -428,10 +452,28 @@ class EdgeProbeEngine {
         const val TCP_TIMEOUT_MS = 1200
         const val TLS_CONNECT_TIMEOUT_MS = 1500
         const val TLS_READ_TIMEOUT_MS = 2200
-        const val IPPURE_READ_TIMEOUT_MS = 3500
+        const val WS_CONNECT_TIMEOUT_MS = 1800
+        const val WS_READ_TIMEOUT_MS = 2200
+        const val IPPURE_CONNECT_TIMEOUT_MS = 2500
+        const val IPPURE_READ_TIMEOUT_MS = 4500
+        const val IPPURE_RETRY_DELAY_MS = 150L
         const val MAX_PROBE_READ_BYTES = 8192
         const val MAX_IPPURE_READ_BYTES = 16384
         const val MAX_SIMPLE_GET_BYTES = 2 * 1024 * 1024
         const val IPPURE_HOST = "my.ippure.com"
+
+        /**
+         * Bounded single retry helper (max 2 attempts total) with coroutine cancellation safety.
+         */
+        suspend fun <T> retryOnceOnNull(
+            delayMs: Long = IPPURE_RETRY_DELAY_MS,
+            block: suspend (attempt: Int) -> T?
+        ): T? {
+            val first = block(0)
+            if (first != null) return first
+            if (delayMs > 0L) delay(delayMs)
+            currentCoroutineContext().ensureActive()
+            return block(1)
+        }
     }
 }

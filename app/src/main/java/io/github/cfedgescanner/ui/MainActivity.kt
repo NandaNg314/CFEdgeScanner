@@ -27,6 +27,7 @@ import io.github.cfedgescanner.BuildConfig
 import io.github.cfedgescanner.R
 import io.github.cfedgescanner.core.IpFilter
 import io.github.cfedgescanner.core.ProbeParser
+import io.github.cfedgescanner.core.UploadFilterResult
 import io.github.cfedgescanner.data.SecureSettingsStore
 import io.github.cfedgescanner.databinding.ActivityMainBinding
 import io.github.cfedgescanner.databinding.DialogCustomTargetsBinding
@@ -109,6 +110,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val maxTlsMs = settings.getMaxTlsMs()
+        if (::adapter.isInitialized) {
+            adapter.maxTlsMs = maxTlsMs
+        }
+        lifecycleScope.launch {
+            ScanForegroundService.resortPersistedHits(this@MainActivity)
+            updateFilterSummary(ScanForegroundService.hitsFlow.value)
+        }
         if (settings.hasWorkerCredentials()) {
             lifecycleScope.launch {
                 ScanForegroundService.refreshQueueStatus(this@MainActivity)
@@ -210,10 +219,16 @@ class MainActivity : AppCompatActivity() {
         suppressUiCallbacks = false
 
         binding.switchOnlyClean.setOnCheckedChangeListener { _, isChecked ->
-            if (!suppressUiCallbacks) settings.setOnlyCleanUpload(isChecked)
+            if (!suppressUiCallbacks) {
+                settings.setOnlyCleanUpload(isChecked)
+                updateFilterSummary(ScanForegroundService.hitsFlow.value)
+            }
         }
         binding.switchOnlyResidential.setOnCheckedChangeListener { _, isChecked ->
-            if (!suppressUiCallbacks) settings.setOnlyResidentialUpload(isChecked)
+            if (!suppressUiCallbacks) {
+                settings.setOnlyResidentialUpload(isChecked)
+                updateFilterSummary(ScanForegroundService.hitsFlow.value)
+            }
         }
         binding.switchAutoUpload.setOnCheckedChangeListener { _, isChecked ->
             if (!suppressUiCallbacks) settings.setAutoUploadOnFinish(isChecked)
@@ -226,13 +241,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnUpload.setOnClickListener {
+            if (!settings.hasWorkerCredentials()) {
+                showSnack(getString(R.string.toast_upload_unconfigured))
+                return@setOnClickListener
+            }
             binding.btnUpload.isEnabled = false
             lifecycleScope.launch {
                 val report = ScanForegroundService.uploadCurrentHits(this@MainActivity)
                 binding.btnUpload.isEnabled = true
                 val msg = when {
                     !report.ok -> getString(R.string.toast_upload_err, report.message)
-                    report.submittedCount == 0 -> getString(R.string.toast_upload_empty)
+                    report.submittedCount == 0 -> {
+                        val stats = report.filterStats
+                        if (stats != null && stats.totalSkipped > 0) {
+                            getString(R.string.toast_upload_empty_detail, formatSkipReasons(stats))
+                        } else {
+                            getString(R.string.toast_upload_empty)
+                        }
+                    }
                     else -> "${getString(R.string.toast_upload_done, report.submittedCount, report.batchesSent)} · ${report.message}"
                 }
                 showSnack(msg)
@@ -250,6 +276,7 @@ class MainActivity : AppCompatActivity() {
             copyToClipboard(line)
             showSnack(getString(R.string.toast_copied_count, 1))
         }
+        adapter.maxTlsMs = settings.getMaxTlsMs()
         binding.rvResults.layoutManager = LinearLayoutManager(this)
         binding.rvResults.adapter = adapter
         binding.rvResults.itemAnimator = null
@@ -318,6 +345,16 @@ class MainActivity : AppCompatActivity() {
 
         val statusText = buildString {
             append(progress.statusDetail.ifBlank { getString(R.string.status_idle) })
+            if (progress.slowSkippedCount > 0) {
+                append(" · ").append(
+                    getString(R.string.status_slow_skipped_suffix, progress.slowSkippedCount, progress.maxTlsMs)
+                )
+            }
+            if (progress.unknownRiskCount > 0) {
+                append(" · ").append(
+                    getString(R.string.status_unknown_risk_suffix, progress.unknownRiskCount)
+                )
+            }
             if (progress.lastUploadSummary.isNotBlank() && progress.phase == ScanPhase.COMPLETED) {
                 append(" · ").append(progress.lastUploadSummary)
             }
@@ -343,12 +380,72 @@ class MainActivity : AppCompatActivity() {
         } else {
             binding.tvSelfIpInfo.visibility = View.GONE
         }
+
+        updateEmptyStateMessage(ScanForegroundService.hitsFlow.value, progress)
     }
 
     private fun renderHits(hits: List<HitResult>) {
+        adapter.maxTlsMs = settings.getMaxTlsMs()
         binding.tvResultsHeader.text = getString(R.string.section_results, hits.size)
-        binding.tvEmptyResults.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
+        updateEmptyStateMessage(hits, ScanForegroundService.progressFlow.value)
+        updateFilterSummary(hits)
         adapter.submitList(hits)
+    }
+
+    private fun updateEmptyStateMessage(hits: List<HitResult>, progress: ScanProgress) {
+        if (hits.isNotEmpty()) {
+            binding.tvEmptyResults.visibility = View.GONE
+            return
+        }
+        binding.tvEmptyResults.visibility = View.VISIBLE
+        binding.tvEmptyResults.text = when {
+            progress.slowSkippedCount > 0 ->
+                getString(R.string.results_empty_slow_hint, progress.slowSkippedCount, progress.maxTlsMs)
+            progress.selfExitBlockedCount > 0 ->
+                getString(R.string.results_empty_self_hint, progress.selfExitBlockedCount)
+            else -> getString(R.string.results_empty)
+        }
+    }
+
+    private fun updateFilterSummary(hits: List<HitResult>) {
+        if (hits.isEmpty()) {
+            binding.tvFilterSummary.visibility = View.GONE
+            return
+        }
+        val stats = ProbeParser.filterHitsWithStats(
+            hits = hits,
+            onlyClean = settings.isOnlyCleanUpload(),
+            onlyResidential = settings.isOnlyResidentialUpload(),
+            maxTlsMs = settings.getMaxTlsMs()
+        )
+        binding.tvFilterSummary.visibility = View.VISIBLE
+        binding.tvFilterSummary.text = when {
+            stats.totalSkipped > 0 && stats.ipv6EligibleCount > 0 ->
+                getString(
+                    R.string.filter_summary_with_ipv6_skipped,
+                    stats.eligible.size,
+                    stats.ipv6EligibleCount,
+                    formatSkipReasons(stats)
+                )
+            stats.totalSkipped > 0 ->
+                getString(R.string.filter_summary_format, stats.eligible.size, formatSkipReasons(stats))
+            stats.ipv6EligibleCount > 0 ->
+                getString(R.string.filter_summary_with_ipv6, stats.eligible.size, stats.ipv6EligibleCount)
+            else ->
+                getString(R.string.filter_summary_all_ready, stats.eligible.size)
+        }
+    }
+
+    private fun formatSkipReasons(stats: UploadFilterResult): String {
+        val reasons = ArrayList<String>(7)
+        if (stats.skippedUnknownRisk > 0) reasons.add(getString(R.string.filter_reason_unknown_risk, stats.skippedUnknownRisk))
+        if (stats.skippedHighRisk > 0) reasons.add(getString(R.string.filter_reason_high_risk, stats.skippedHighRisk))
+        if (stats.skippedSlow > 0) reasons.add(getString(R.string.filter_reason_slow, stats.skippedSlow))
+        if (stats.skippedNonResidential > 0) reasons.add(getString(R.string.filter_reason_non_res, stats.skippedNonResidential))
+        if (stats.skippedCfOfficial > 0) reasons.add(getString(R.string.filter_reason_cf, stats.skippedCfOfficial))
+        if (stats.skippedSelfExit > 0) reasons.add(getString(R.string.filter_reason_self, stats.skippedSelfExit))
+        if (stats.skippedPort80 > 0) reasons.add(getString(R.string.filter_reason_port80, stats.skippedPort80))
+        return if (reasons.isNotEmpty()) reasons.joinToString(", ") else getString(R.string.filter_reason_none)
     }
 
     private fun renderQueueStatus(status: QueueStatus) {
@@ -451,13 +548,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showExportOptionsDialog() {
-        val eligible = ProbeParser.filterHitsForUpload(
+        val maxTlsMs = settings.getMaxTlsMs()
+        val filterResult = ProbeParser.filterHitsWithStats(
             hits = ScanForegroundService.hitsFlow.value,
             onlyClean = settings.isOnlyCleanUpload(),
-            onlyResidential = settings.isOnlyResidentialUpload()
+            onlyResidential = settings.isOnlyResidentialUpload(),
+            maxTlsMs = maxTlsMs
         )
+        val eligible = filterResult.eligible
         if (eligible.isEmpty()) {
-            showSnack(getString(R.string.toast_no_exportable))
+            val msg = if (filterResult.totalSkipped > 0) {
+                getString(R.string.toast_no_exportable_detail, formatSkipReasons(filterResult))
+            } else {
+                getString(R.string.toast_no_exportable)
+            }
+            showSnack(msg)
             return
         }
 
@@ -476,7 +581,7 @@ class MainActivity : AppCompatActivity() {
                         showSnack(getString(R.string.toast_copied_count, lines.size))
                     }
                     1 -> {
-                        val lines = eligible.map { ProbeParser.formatDetailedLine(it) }
+                        val lines = eligible.map { ProbeParser.formatDetailedLine(it, maxTlsMs = maxTlsMs) }
                         copyToClipboard(lines.joinToString("\n"))
                         showSnack(getString(R.string.toast_copied_count, lines.size))
                     }

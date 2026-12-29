@@ -75,8 +75,13 @@ data class ScanConfig(
     val onlyResidentialUpload: Boolean,
     val autoUploadOnFinish: Boolean,
     val languageTag: String,
-    val includeCfOfficial: Boolean = false
-)
+    val includeCfOfficial: Boolean = false,
+    val maxTlsMs: Int = DEFAULT_MAX_TLS_MS
+) {
+    companion object {
+        const val DEFAULT_MAX_TLS_MS = 1200
+    }
+}
 
 data class CandidateEndpoint(
     val ip: String,
@@ -106,6 +111,9 @@ data class HitResult(
     val endpoint: String get() = "$ip:$port"
     val isTrueResidential: Boolean get() = isResidential && !isBroadcast
     val isCfOfficial: Boolean get() = io.github.cfedgescanner.core.IpFilter.isCloudflareOfficial(ip)
+    val isIpv6Exit: Boolean get() = io.github.cfedgescanner.core.ProbeParser.isIpv6Address(exitIp)
+    val isDirectIpv4Exit: Boolean get() = exitIp.isNotBlank() && !isIpv6Exit
+    fun isSlow(maxTlsMs: Int): Boolean = maxTlsMs > 0 && tlsMs > maxTlsMs
 }
 
 data class ScanProgress(
@@ -117,6 +125,9 @@ data class ScanProgress(
     val hitCount: Int = 0,
     val residentialCount: Int = 0,
     val selfExitBlockedCount: Int = 0,
+    val slowSkippedCount: Int = 0,
+    val unknownRiskCount: Int = 0,
+    val maxTlsMs: Int = ScanConfig.DEFAULT_MAX_TLS_MS,
     val ratePerSec: Double = 0.0,
     val statusDetail: String = "",
     val hasCheckpoint: Boolean = false,
@@ -151,7 +162,8 @@ data class ImportConfigResult(
     val probePath: String?,
     val expectStatus: Int?,
     val expectHeader: String?,
-    val includeCfOfficial: Boolean? = null
+    val includeCfOfficial: Boolean? = null,
+    val maxTlsMs: Int? = null
 )
 
 data class CheckpointState(

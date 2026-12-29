@@ -37,7 +37,7 @@ def find_bash() -> Path:
     found = shutil.which("bash")
     return Path(found) if found else Path("/bin/bash")
 
-VERSION = "v1.1.0"
+VERSION = "v1.2.0"
 OSS_ZIP = DIST_DIR / f"CFEdgeScanner-Module-oss-{VERSION}.zip"
 PERSONAL_ZIP = DIST_DIR / f"CFEdgeScanner-Module-personal-{VERSION}.zip"
 
@@ -113,8 +113,9 @@ def build_base_config() -> dict[str, object]:
         "probe_path": "/cdn-cgi/trace",
         "expect_status": 200,
         "expect_header": "",
-        "ws_probe": False,
+        "ws_probe": True,
         "ws_path": "/",
+        "max_rtt_ms": 1000,
         "max_fraud_score": 60,
         "only_residential": False,
         "include_cf_official": False,
@@ -373,7 +374,7 @@ def step_local_cli_smoke_test() -> None:
         st = json.loads(st_raw)
         if not st.get("token_configured") or st.get("token_len") != len(dummy_token):
             raise RuntimeError(f"Unexpected token metadata in --status: {st.get('token_configured')} / {st.get('token_len')}")
-        if st.get("version") != "1.1.0":
+        if st.get("version") != "1.2.0":
             raise RuntimeError(f"Unexpected version: {st.get('version')}")
         if st.get("probing") is not False:
             raise RuntimeError(f"Expected probing=False in idle smoke test, got {st.get('probing')!r}")
@@ -386,6 +387,22 @@ def step_local_cli_smoke_test() -> None:
         )
         if bad.returncode == 0:
             raise RuntimeError("Expected --set-config to reject negative daily_limit_mb")
+
+        bad_rtt = subprocess.run(
+            [str(exe_path), "--data-dir", str(data_dir), "--set-config", '{"max_rtt_ms":10}'],
+            capture_output=True,
+            text=True,
+        )
+        if bad_rtt.returncode == 0:
+            raise RuntimeError("Expected --set-config to reject out-of-range max_rtt_ms")
+
+        # Ensure --clear-seen resets cooldown pool cleanly
+        (data_dir / "seen_ips.tsv").write_text("203.0.113.10\t1700000000\n", encoding="utf-8")
+        clr = run_cmd([str(exe_path), "--data-dir", str(data_dir), "--clear-seen"])
+        if not json.loads(clr.stdout.strip()).get("ok"):
+            raise RuntimeError(f"Expected --clear-seen ok=true, got: {clr.stdout}")
+        if (data_dir / "seen_ips.tsv").read_text(encoding="utf-8") != "":
+            raise RuntimeError("Expected seen_ips.tsv to be empty after --clear-seen")
 
         print(f"  - Smoke test OK: version={st['version']}, token_configured={st['token_configured']}, token_len={st['token_len']}, leaked=False")
 

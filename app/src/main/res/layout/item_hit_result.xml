@@ -35,13 +35,13 @@
             app:layout_constraintBaseline_toBaselineOf="@id/tvEndpoint"
             app:layout_constraintEnd_toEndOf="parent" />
 
-        <LinearLayout
+        <com.google.android.material.chip.ChipGroup
             android:id="@+id/rowBadges"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            app:chipSpacingHorizontal="5dp"
+            app:chipSpacingVertical="4dp"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/tvEndpoint">
@@ -55,20 +55,38 @@
                 android:textColor="@color/pill_green_fg" />
 
             <TextView
+                android:id="@+id/tvBroadcastBadge"
+                style="@style/Widget.Scanner.PillBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_amber"
+                android:text="@string/badge_broadcast"
+                android:textColor="@color/pill_amber_fg"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/tvRiskBadge"
                 style="@style/Widget.Scanner.PillBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_pill_neutral"
                 android:textColor="@color/pill_neutral_fg" />
+
+            <TextView
+                android:id="@+id/tvIpFamilyBadge"
+                style="@style/Widget.Scanner.PillBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_neutral"
+                android:text="@string/badge_ipv4"
+                android:textColor="@color/pill_neutral_fg"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/tvColoBadge"
                 style="@style/Widget.Scanner.PillBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_pill_neutral"
                 android:textColor="@color/pill_neutral_fg"
                 android:visibility="gone" />
@@ -78,10 +96,19 @@
                 style="@style/Widget.Scanner.PillBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_pill_neutral"
+                android:background="@drawable/bg_pill_green"
                 android:text="@string/badge_ws"
-                android:textColor="@color/pill_neutral_fg"
+                android:textColor="@color/pill_green_fg"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvSlowBadge"
+                style="@style/Widget.Scanner.PillBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_amber"
+                android:text="@string/badge_slow"
+                android:textColor="@color/pill_amber_fg"
                 android:visibility="gone" />
 
             <TextView
@@ -89,12 +116,11 @@
                 style="@style/Widget.Scanner.PillBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_pill_green"
                 android:text="@string/badge_uploaded"
                 android:textColor="@color/pill_green_fg"
                 android:visibility="gone" />
-        </LinearLayout>
+        </com.google.android.material.chip.ChipGroup>
 
         <TextView
             android:id="@+id/tvOrgInfo"
@@ -103,7 +129,7 @@
             android:layout_marginTop="6dp"
             android:ellipsize="end"
             android:fontFeatureSettings="tnum"
-            android:maxLines="1"
+            android:maxLines="2"
             android:textColor="@color/text_secondary"
             android:textSize="12sp"
             app:layout_constraintEnd_toEndOf="parent"
