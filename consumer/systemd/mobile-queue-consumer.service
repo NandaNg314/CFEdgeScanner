@@ -1,0 +1,25 @@
+[Unit]
+Description=Generic Cloudflare KV mobile candidate queue consumer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Use root if TRIGGER_SERVICE needs to invoke systemctl start; otherwise use a dedicated service user.
+# 若配置了 TRIGGER_SERVICE 并需要调用 systemctl start 请使用 root，否则建议使用专用低权限用户。
+User=root
+# Example /etc/mobile-queue-consumer.env:
+#   CF_API_TOKEN=your_cloudflare_api_token
+#   CF_ACCOUNT_ID=your_cloudflare_account_id
+#   CF_NAMESPACE_ID=your_kv_namespace_id
+#   OUTPUT_FILE=/var/lib/ip-pool/mobile_candidates.txt
+#   QUEUE_KEY=MOBILE_QUEUE.txt
+#   META_KEY=MOBILE_QUEUE_META.json
+#   TRIGGER_SERVICE=your-ip-pool.service
+#   TRIGGER_COOLDOWN_SEC=1800
+#   RETENTION_HOURS=48
+#   MAX_CANDIDATES=2000
+EnvironmentFile=/etc/mobile-queue-consumer.env
+ExecStart=/usr/bin/python3 /opt/mobile-queue-consumer/pull_mobile_queue.py --trigger
+TimeoutStartSec=120
+Nice=10

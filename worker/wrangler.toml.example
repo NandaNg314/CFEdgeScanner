@@ -1,0 +1,45 @@
+# ==============================================================================
+# Standalone Mobile Queue Ingest Worker — Example Wrangler Configuration
+# 独立移动端中转队列写入 Worker — Wrangler 配置模板
+# ==============================================================================
+#
+# Quick Start / 快速部署：
+#   1. Copy this file to `wrangler.toml` (never commit `wrangler.toml` with real IDs).
+#      将本文件复制为 `wrangler.toml`（请勿将含真实 KV ID 的配置提交到公开仓库）。
+#   2. Replace `YOUR_KV_NAMESPACE_ID` with your Cloudflare Workers KV Namespace ID.
+#      将 `YOUR_KV_NAMESPACE_ID` 替换为你的 Cloudflare Workers KV 命名空间 ID。
+#   3. Set the Bearer auth secret (minimum 16 characters, recommend 32+ random bytes):
+#      配置 Bearer 鉴权密钥（至少 16 字符，建议用 `openssl rand -hex 32` 生成）：
+#
+#        wrangler secret put MOBILE_INGEST_TOKEN
+#
+#   4. Deploy / 部署：
+#
+#        wrangler deploy
+#
+# KV Key Convention / KV 键名隔离约定：
+#   This Worker ONLY reads and writes the following two dedicated keys inside `EDGE_KV`:
+#   本 Worker 仅读写 `EDGE_KV` 内的以下两个独立键：
+#     - `MOBILE_QUEUE.txt`       — Pending deduplicated queue (normalized `ip:port` or `ip:port#cc=XX` lines, FIFO cap 2000)
+#                                  待消费去重队列文本（每行归一化为 `ip:port` 或 `ip:port#cc=XX`，上限 2000 条）
+#     - `MOBILE_QUEUE_META.json` — Queue stats & consumer sync metadata (`queue_count`, `last_uploaded_at`,
+#                                  `last_consumed_at`, `last_consumed_count`, `total_ingested`, `last_batch_accepted`, `queue_rev`)
+#                                  队列状态与消费同步元数据
+#   It NEVER reads, modifies, or deletes `ADD.txt` or `config.json`.
+#   严禁且绝不会触碰主节点池的 `ADD.txt` 或 `config.json`。
+# ==============================================================================
+
+name = "edt-mobile-ingest-worker"
+main = "mobile-ingest-worker.js"
+compatibility_date = "2026-12-29"
+
+[[kv_namespaces]]
+binding = "EDGE_KV"
+id = "YOUR_KV_NAMESPACE_ID"
+
+# Enable Cloudflare Workers Logs and Traces / 启用 Workers 日志与链路追踪
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true

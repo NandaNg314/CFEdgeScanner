@@ -1,0 +1,48 @@
+#!/sbin/sh
+# 通用 Magisk / KernelSU / SukiSU / APatch 模块刷入脚本（纯 LF，兼容 mksh/ash）
+
+OUTFD=$2
+ZIPFILE=$3
+
+ui_print() {
+  echo "$1"
+  if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+    echo "ui_print $1" >&"$OUTFD"
+    echo "ui_print" >&"$OUTFD"
+  fi
+}
+
+# 优先走 Magisk 官方 install_module（KernelSU/APatch/SukiSU 亦提供兼容实现）
+if [ -f /data/adb/magisk/util_functions.sh ]; then
+  . /data/adb/magisk/util_functions.sh
+  if type install_module >/dev/null 2>&1; then
+    SKIPUNZIP=0
+    install_module
+    exit 0
+  fi
+fi
+
+# 独立兜底刷入逻辑（无 system/ overlay）
+umask 022
+TMPDIR=/dev/tmp/cfedge_install
+rm -rf "$TMPDIR"
+mkdir -p "$TMPDIR"
+unzip -o "$ZIPFILE" -d "$TMPDIR" >&2 || {
+  ui_print "! Failed to extract module archive"
+  rm -rf "$TMPDIR"
+  exit 1
+}
+
+MODID=$(grep '^id=' "$TMPDIR/module.prop" | head -n 1 | cut -d= -f2)
+[ -n "$MODID" ] || MODID=cfedge_scanner
+MODPATH="/data/adb/modules/$MODID"
+mkdir -p "$MODPATH"
+cp -af "$TMPDIR/." "$MODPATH/"
+rm -rf "$MODPATH/META-INF" "$TMPDIR"
+
+if [ -f "$MODPATH/customize.sh" ]; then
+  export MODPATH ZIPFILE
+  . "$MODPATH/customize.sh"
+fi
+
+exit 0

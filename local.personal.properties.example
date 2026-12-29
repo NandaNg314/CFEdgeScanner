@@ -1,0 +1,7 @@
+# Copy this file to local.personal.properties (ignored by Git) before building personalRelease.
+# Never store Bearer tokens here; configure or import JSON in Settings so tokens stay in EncryptedSharedPreferences.
+personal.sniHost=edge.example.com
+personal.probePath=/health
+personal.expectStatus=200
+personal.expectHeader=
+personal.workerUrl=https://ingest.example.com

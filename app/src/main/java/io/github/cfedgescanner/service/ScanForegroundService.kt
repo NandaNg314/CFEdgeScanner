@@ -1,0 +1,944 @@
+package io.github.cfedgescanner.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import io.github.cfedgescanner.R
+import io.github.cfedgescanner.core.IpFilter
+import io.github.cfedgescanner.core.ProbeParser
+import io.github.cfedgescanner.core.SubnetSampler
+import io.github.cfedgescanner.core.TokenBucketLimiter
+import io.github.cfedgescanner.data.ScannerDatabase
+import io.github.cfedgescanner.data.SecureSettingsStore
+import io.github.cfedgescanner.model.CandidateEndpoint
+import io.github.cfedgescanner.model.CheckpointState
+import io.github.cfedgescanner.model.HitResult
+import io.github.cfedgescanner.model.PresetCatalog
+import io.github.cfedgescanner.model.QueueStatus
+import io.github.cfedgescanner.model.ScanConfig
+import io.github.cfedgescanner.model.ScanPhase
+import io.github.cfedgescanner.model.ScanProfile
+import io.github.cfedgescanner.model.ScanProgress
+import io.github.cfedgescanner.net.AsnPrefixClient
+import io.github.cfedgescanner.net.EdgeProbeEngine
+import io.github.cfedgescanner.net.IngestClient
+import io.github.cfedgescanner.net.UploadReport
+import io.github.cfedgescanner.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Foreground keep-alive scanning service with dataSync type, bounded PARTIAL_WAKE_LOCK,
+ * battery-level auto-pause (<20% unplugged in NORMAL profile), checkpoint persistence,
+ * and automatic post-scan Worker upload.
+ * 前台保活扫描服务：dataSync 类型、限时唤醒锁、低电量自动暂停存断点、双档并发调度与扫完自动上传。
+ */
+class ScanForegroundService : Service() {
+
+    private enum class StopReason {
+        NONE,
+        USER,
+        LOW_BATTERY,
+        HIT_TARGET_REACHED
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var database: ScannerDatabase
+    private lateinit var settings: SecureSettingsStore
+    private lateinit var asnClient: AsnPrefixClient
+    private val probeEngine = EdgeProbeEngine()
+    private val ingestClient = IngestClient()
+
+    @Volatile
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var scanJob: Job? = null
+    @Volatile
+    private var activeProfile: ScanProfile = ScanProfile.GENTLE
+    private val stopReason = AtomicReference(StopReason.NONE)
+    private val batteryReceiverRegistered = AtomicBoolean(false)
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            if (activeProfile != ScanProfile.NORMAL) return
+            if (isBatteryTooLowUnplugged(intent)) {
+                triggerLowBatteryPause()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeService = this
+        database = ScannerDatabase.getInstance(this)
+        settings = SecureSettingsStore.getInstance(this)
+        asnClient = AsnPrefixClient(database)
+        ensureNotificationChannel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START_SCAN -> {
+                promoteToForeground(getString(R.string.notif_preparing))
+                startScanInternal(resumeCheckpoint = false)
+            }
+            ACTION_RESUME_SCAN -> {
+                promoteToForeground(getString(R.string.notif_resuming))
+                startScanInternal(resumeCheckpoint = true)
+            }
+            ACTION_STOP_SCAN -> {
+                requestStopInternal(StopReason.USER)
+            }
+            else -> {
+                if (scanJob?.isActive != true) {
+                    stopSelf()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        stopReason.compareAndSet(StopReason.NONE, StopReason.USER)
+        scanJob?.cancel()
+        unregisterBatteryMonitor()
+        releaseWakeLockSafe()
+        serviceScope.cancel()
+        if (activeService === this) {
+            activeService = null
+        }
+        super.onDestroy()
+    }
+
+    private fun startScanInternal(resumeCheckpoint: Boolean) {
+        if (scanJob?.isActive == true) return
+        stopReason.set(StopReason.NONE)
+
+        val config = settings.snapshotConfig()
+        val loadedCheckpoint = if (resumeCheckpoint) database.loadCheckpoint() else null
+        val effectiveProfile = loadedCheckpoint?.profile ?: config.profile
+        val effectiveRegion = loadedCheckpoint?.regionId ?: config.regionId
+        activeProfile = effectiveProfile
+
+        // Check battery before starting NORMAL profile
+        if (effectiveProfile == ScanProfile.NORMAL && isCurrentBatteryTooLowUnplugged()) {
+            _progressFlow.value = _progressFlow.value.copy(
+                phase = ScanPhase.PAUSED_LOW_BATTERY,
+                regionId = effectiveRegion,
+                profile = effectiveProfile,
+                batteryPaused = true,
+                hasCheckpoint = database.hasCheckpoint(),
+                statusDetail = getString(R.string.status_low_battery_paused)
+            )
+            stopForegroundAndSelf()
+            return
+        }
+
+        acquireWakeLockSafe()
+        registerBatteryMonitor()
+
+        scanJob = serviceScope.launch {
+            val workQueue = ConcurrentLinkedQueue<CandidateEndpoint>()
+            val enqueuedKeys = ConcurrentHashMap.newKeySet<String>()
+            val testedIps = ConcurrentHashMap.newKeySet<String>()
+            val pendingCooldownIps = ConcurrentLinkedQueue<String>()
+            val deepDivedSubnets = ConcurrentHashMap.newKeySet<Long>()
+
+            val scannedCount = AtomicInteger(loadedCheckpoint?.scannedCount ?: 0)
+            val totalPlanned = AtomicInteger(loadedCheckpoint?.totalPlanned ?: 0)
+            val hitCount = AtomicInteger(loadedCheckpoint?.hitCount ?: 0)
+            val residentialCount = AtomicInteger(loadedCheckpoint?.residentialCount ?: 0)
+            val selfExitBlocked = AtomicInteger(loadedCheckpoint?.selfExitBlockedCount ?: 0)
+            val hitTargetReached = AtomicBoolean(false)
+            val isUploadPhase = AtomicBoolean(false)
+            val scanStartMs = AtomicLong(System.currentTimeMillis())
+            val sessionScannedStart = scannedCount.get()
+            val lastUiNotifyMs = AtomicLong(0L)
+            val lastCheckpointSavedAt = AtomicInteger(sessionScannedStart)
+            var selfPublicIp = ""
+
+            fun flushCooldownBatch() {
+                val batch = ArrayList<String>(128)
+                while (true) {
+                    val ip = pendingCooldownIps.poll() ?: break
+                    batch.add(ip)
+                }
+                if (batch.isNotEmpty()) {
+                    database.markIpsScanned(batch)
+                }
+            }
+
+            fun saveCurrentCheckpoint() {
+                val remaining = workQueue.toList()
+                if (remaining.isEmpty()) {
+                    database.clearCheckpoint()
+                    return
+                }
+                database.saveCheckpoint(
+                    CheckpointState(
+                        regionId = effectiveRegion,
+                        profile = effectiveProfile,
+                        remaining = remaining,
+                        scannedCount = scannedCount.get(),
+                        totalPlanned = totalPlanned.get().coerceAtLeast(scannedCount.get() + remaining.size),
+                        hitCount = hitCount.get(),
+                        residentialCount = residentialCount.get(),
+                        selfExitBlockedCount = selfExitBlocked.get(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+
+            fun computeRatePerSec(): Double {
+                val elapsedSec = ((System.currentTimeMillis() - scanStartMs.get()).coerceAtLeast(250L)) / 1000.0
+                val delta = (scannedCount.get() - sessionScannedStart).coerceAtLeast(0)
+                return delta / elapsedSec
+            }
+
+            fun publishProgress(phase: ScanPhase, detail: String, forceNotif: Boolean = false) {
+                val now = System.currentTimeMillis()
+                val progress = ScanProgress(
+                    phase = phase,
+                    regionId = effectiveRegion,
+                    profile = effectiveProfile,
+                    scannedCount = scannedCount.get(),
+                    totalPlanned = totalPlanned.get(),
+                    hitCount = hitCount.get(),
+                    residentialCount = residentialCount.get(),
+                    selfExitBlockedCount = selfExitBlocked.get(),
+                    ratePerSec = if (phase == ScanPhase.SCANNING) computeRatePerSec() else 0.0,
+                    statusDetail = detail,
+                    hasCheckpoint = database.hasCheckpoint(),
+                    batteryPaused = (phase == ScanPhase.PAUSED_LOW_BATTERY),
+                    lastUploadSummary = _progressFlow.value.lastUploadSummary,
+                    selfPublicIp = selfPublicIp
+                )
+                _progressFlow.value = progress
+
+                if (forceNotif || now - lastUiNotifyMs.get() >= 700L) {
+                    lastUiNotifyMs.set(now)
+                    updateNotification(
+                        getString(
+                            R.string.notif_progress_format,
+                            scannedCount.get(),
+                            totalPlanned.get(),
+                            hitCount.get(),
+                            residentialCount.get()
+                        )
+                    )
+                }
+            }
+
+            try {
+                // Validate probe SNI host before scanning
+                if (config.sniHost.isBlank()) {
+                    publishProgress(
+                        ScanPhase.ERROR,
+                        getString(R.string.error_empty_sni_host),
+                        forceNotif = true
+                    )
+                    return@launch
+                }
+
+                publishProgress(
+                    ScanPhase.PREPARING,
+                    getString(R.string.status_checking_self_ip),
+                    forceNotif = true
+                )
+
+                // Prune >35d cooldown history at startup
+                database.pruneExpiredScannedIps()
+                selfPublicIp = probeEngine.fetchSelfPublicIp().orEmpty()
+
+                val cooldownIps = database.getCooldownIps()
+                testedIps.addAll(cooldownIps)
+
+                if (loadedCheckpoint != null) {
+                    for (ep in loadedCheckpoint.remaining) {
+                        if (enqueuedKeys.add(ep.key)) {
+                            workQueue.add(ep)
+                        }
+                    }
+                    totalPlanned.set(
+                        loadedCheckpoint.totalPlanned.coerceAtLeast(scannedCount.get() + workQueue.size)
+                    )
+                } else {
+                    database.clearCheckpoint()
+                    val endpoints = buildInitialWorkList(
+                        config = config,
+                        regionId = effectiveRegion,
+                        profile = effectiveProfile,
+                        cooldownIps = cooldownIps,
+                        onStatus = { msg ->
+                            publishProgress(ScanPhase.PREPARING, msg, forceNotif = true)
+                        }
+                    )
+                    if (endpoints.isEmpty()) {
+                        publishProgress(
+                            ScanPhase.ERROR,
+                            getString(R.string.error_no_candidates),
+                            forceNotif = true
+                        )
+                        return@launch
+                    }
+                    for (ep in endpoints) {
+                        if (enqueuedKeys.add(ep.key)) {
+                            workQueue.add(ep)
+                        }
+                    }
+                    totalPlanned.set(workQueue.size)
+                }
+
+                scanStartMs.set(System.currentTimeMillis())
+                publishProgress(
+                    ScanPhase.SCANNING,
+                    getString(R.string.status_scanning_region, effectiveRegion),
+                    forceNotif = true
+                )
+
+                val tcpSemaphore = Semaphore(effectiveProfile.tcpConcurrency)
+                val tlsSemaphore = Semaphore(effectiveProfile.tlsConcurrency)
+                val limiter = if (effectiveProfile.rateLimitPerSec > 0.0) {
+                    TokenBucketLimiter(ratePerSec = effectiveProfile.rateLimitPerSec, jitterRatio = 0.25)
+                } else {
+                    null
+                }
+                val maxHardCap = if (effectiveProfile == ScanProfile.GENTLE) {
+                    ScanProfile.GENTLE.maxIps
+                } else {
+                    ScanProfile.NORMAL.maxIps + 2000
+                }
+
+                coroutineScope {
+                    val workerCount = effectiveProfile.tcpConcurrency.coerceIn(4, 80)
+                    repeat(workerCount) {
+                        launch(Dispatchers.IO) {
+                            while (isActive && !hitTargetReached.get() && stopReason.get() == StopReason.NONE) {
+                                val ep = workQueue.poll() ?: break
+
+                                if (effectiveProfile == ScanProfile.GENTLE &&
+                                    scannedCount.get() >= ScanProfile.GENTLE.maxIps
+                                ) {
+                                    break
+                                }
+
+                                limiter?.acquire()
+                                if (!isActive || hitTargetReached.get() || stopReason.get() != StopReason.NONE) {
+                                    // Re-queue untouched endpoint if stopped mid-flight
+                                    workQueue.add(ep)
+                                    break
+                                }
+
+                                val tcpMs = tcpSemaphore.withPermit {
+                                    probeEngine.probeTcp(ep.ip, ep.port)
+                                }
+
+                                val done = scannedCount.incrementAndGet()
+                                testedIps.add(ep.ip)
+                                pendingCooldownIps.add(ep.ip)
+
+                                if (tcpMs != null) {
+                                    val tlsResult = tlsSemaphore.withPermit {
+                                        probeEngine.probeTlsHttp(
+                                            ip = ep.ip,
+                                            port = ep.port,
+                                            mode = config.probeMode,
+                                            sniHost = config.sniHost,
+                                            probePath = config.probePath,
+                                            expectStatus = config.expectStatus,
+                                            expectHeader = config.expectHeader
+                                        )
+                                    }
+
+                                    if (tlsResult.ok) {
+                                        val wsOk = if (config.enableWsProbe) {
+                                            tlsSemaphore.withPermit {
+                                                probeEngine.probeWebSocket(
+                                                    ip = ep.ip,
+                                                    port = ep.port,
+                                                    sniHost = config.sniHost
+                                                )
+                                            }
+                                        } else {
+                                            false
+                                        }
+
+                                        val ippure = tlsSemaphore.withPermit {
+                                            probeEngine.probeIppure(ep.ip, ep.port, selfPublicIp)
+                                        }
+
+                                        val hit = HitResult(
+                                            ip = ep.ip,
+                                            port = ep.port,
+                                            colo = tlsResult.colo,
+                                            tlsMs = tlsResult.tlsMs,
+                                            exitIp = ippure?.exitIp.orEmpty(),
+                                            fraudScore = ippure?.fraudScore ?: -1,
+                                            isResidential = ippure?.isResidential ?: false,
+                                            isBroadcast = ippure?.isBroadcast ?: false,
+                                            realCountry = ippure?.realCountry.orEmpty(),
+                                            asn = ippure?.asn ?: ep.sourceAsn,
+                                            org = ippure?.org.orEmpty(),
+                                            isSelfExit = ippure?.isSelfExit ?: false,
+                                            wsOk = wsOk,
+                                            uploaded = false,
+                                            foundAt = System.currentTimeMillis()
+                                        )
+
+                                        database.upsertResult(hit)
+                                        _hitsFlow.value = database.getAllResults()
+
+                                        if (hit.isSelfExit) {
+                                            selfExitBlocked.incrementAndGet()
+                                        } else {
+                                            val validHits = hitCount.incrementAndGet()
+                                            if (hit.isTrueResidential) {
+                                                residentialCount.incrementAndGet()
+                                            }
+
+                                            // GENTLE profile stops immediately at 20 valid hits
+                                            if (effectiveProfile == ScanProfile.GENTLE &&
+                                                validHits >= ScanProfile.GENTLE.stopOnHits
+                                            ) {
+                                                stopReason.compareAndSet(StopReason.NONE, StopReason.HIT_TARGET_REACHED)
+                                                hitTargetReached.set(true)
+                                            }
+
+                                            // NORMAL profile deep-dives 16 randomized unscanned IPs in the hit /24
+                                            if (effectiveProfile == ScanProfile.NORMAL &&
+                                                effectiveProfile.deepDivePerHit24 > 0 &&
+                                                totalPlanned.get() < maxHardCap
+                                            ) {
+                                                val ipLong = IpFilter.parseIpv4ToLong(ep.ip)
+                                                if (ipLong != null) {
+                                                    val subnet24 = ipLong ushr 8
+                                                    if (deepDivedSubnets.add(subnet24)) {
+                                                        val extras = SubnetSampler.sampleDeepDiveInSame24(
+                                                            hitIp = ep.ip,
+                                                            count = effectiveProfile.deepDivePerHit24,
+                                                            excludedIps = testedIps
+                                                        )
+                                                        var added = 0
+                                                        for (extraIp in extras) {
+                                                            if (totalPlanned.get() + added >= maxHardCap) break
+                                                            val candidate = CandidateEndpoint(extraIp, ep.port, ep.sourceAsn)
+                                                            if (enqueuedKeys.add(candidate.key)) {
+                                                                workQueue.add(candidate)
+                                                                added++
+                                                            }
+                                                        }
+                                                        if (added > 0) {
+                                                            totalPlanned.addAndGet(added)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (done % 50 == 0) {
+                                    flushCooldownBatch()
+                                }
+                                if (done - lastCheckpointSavedAt.get() >= 100) {
+                                    lastCheckpointSavedAt.set(done)
+                                    saveCurrentCheckpoint()
+                                }
+                                publishProgress(
+                                    ScanPhase.SCANNING,
+                                    getString(R.string.status_scanning_region, effectiveRegion),
+                                    forceNotif = false
+                                )
+                            }
+                        }
+                    }
+                }
+
+                flushCooldownBatch()
+
+                when (stopReason.get()) {
+                    StopReason.LOW_BATTERY -> {
+                        saveCurrentCheckpoint()
+                        publishProgress(
+                            ScanPhase.PAUSED_LOW_BATTERY,
+                            getString(R.string.status_low_battery_paused),
+                            forceNotif = true
+                        )
+                    }
+                    StopReason.USER -> {
+                        saveCurrentCheckpoint()
+                        publishProgress(
+                            ScanPhase.PAUSED_USER,
+                            getString(R.string.status_paused_by_user),
+                            forceNotif = true
+                        )
+                    }
+                    else -> {
+                        database.clearCheckpoint()
+                        val completedMsg = if (stopReason.get() == StopReason.HIT_TARGET_REACHED) {
+                            getString(R.string.status_completed_hit_cap, hitCount.get())
+                        } else {
+                            getString(R.string.status_completed_summary, hitCount.get(), residentialCount.get())
+                        }
+                        publishProgress(ScanPhase.COMPLETED, completedMsg, forceNotif = true)
+
+                        // Optional auto-upload after clean completion
+                        if (config.autoUploadOnFinish && settings.hasWorkerCredentials()) {
+                            isUploadPhase.set(true)
+                            runAutoUpload(effectiveRegion, config)
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                flushCooldownBatch()
+                if (isUploadPhase.get()) {
+                    // Scan already completed; do not re-save stale checkpoint or overwrite COMPLETED with PAUSED_USER
+                    _progressFlow.value = _progressFlow.value.copy(
+                        phase = ScanPhase.COMPLETED,
+                        hasCheckpoint = database.hasCheckpoint(),
+                        lastUploadSummary = getString(R.string.status_upload_failed, "Cancelled")
+                    )
+                } else {
+                    saveCurrentCheckpoint()
+                    val reason = stopReason.get()
+                    if (reason == StopReason.LOW_BATTERY) {
+                        publishProgress(
+                            ScanPhase.PAUSED_LOW_BATTERY,
+                            getString(R.string.status_low_battery_paused),
+                            forceNotif = true
+                        )
+                    } else {
+                        publishProgress(
+                            ScanPhase.PAUSED_USER,
+                            getString(R.string.status_paused_by_user),
+                            forceNotif = true
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                flushCooldownBatch()
+                if (isUploadPhase.get()) {
+                    _progressFlow.value = _progressFlow.value.copy(
+                        phase = ScanPhase.COMPLETED,
+                        hasCheckpoint = database.hasCheckpoint(),
+                        lastUploadSummary = getString(
+                            R.string.status_upload_failed,
+                            t.message ?: t.javaClass.simpleName
+                        )
+                    )
+                } else {
+                    saveCurrentCheckpoint()
+                    publishProgress(
+                        ScanPhase.ERROR,
+                        t.message ?: t.javaClass.simpleName,
+                        forceNotif = true
+                    )
+                }
+            } finally {
+                unregisterBatteryMonitor()
+                releaseWakeLockSafe()
+                stopForegroundAndSelf()
+            }
+        }
+    }
+
+    private suspend fun buildInitialWorkList(
+        config: ScanConfig,
+        regionId: String,
+        profile: ScanProfile,
+        cooldownIps: Set<String>,
+        onStatus: (String) -> Unit
+    ): List<CandidateEndpoint> {
+        val ports = if (profile == ScanProfile.GENTLE) listOf(443) else config.normalPorts
+        val maxIps = profile.maxIps
+
+        if (regionId == PresetCatalog.REGION_CUSTOM) {
+            val parsed = IpFilter.parseCustomTargets(config.customRawTargets)
+            val directEndpoints = parsed.endpoints.filter { it.ip !in cooldownIps }
+            val allCidrs = LinkedHashSet<String>(parsed.cidrs)
+
+            if (parsed.asns.isNotEmpty()) {
+                val asnCidrs = asnClient.getPrefixesForAsns(parsed.asns) { done, total, asn ->
+                    onStatus(getString(R.string.status_fetching_asn, done, total, asn))
+                }
+                allCidrs.addAll(asnCidrs)
+            }
+
+            val sampledIps = if (allCidrs.isNotEmpty()) {
+                val remainingQuota = (maxIps - directEndpoints.size).coerceAtLeast(0)
+                if (remainingQuota > 0) {
+                    SubnetSampler.sampleAcross24(
+                        cidrStrings = allCidrs.toList(),
+                        maxCount = remainingQuota,
+                        cooldownIps = cooldownIps
+                    )
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
+            val orderedFromCidrs = IpFilter.orderByPortRoundRobin(sampledIps, ports)
+            val merged = LinkedHashMap<String, CandidateEndpoint>()
+            // For GENTLE profile restrict direct endpoints to :443 only if user pasted plain IPs,
+            // while respecting explicit ports in NORMAL mode; still cap total work items safely.
+            for (ep in directEndpoints) {
+                val normalized = if (profile == ScanProfile.GENTLE) ep.copy(port = 443) else ep
+                merged.putIfAbsent(normalized.key, normalized)
+            }
+            for (ep in orderedFromCidrs) {
+                merged.putIfAbsent(ep.key, ep)
+            }
+            return merged.values.take(if (profile == ScanProfile.GENTLE) maxIps else maxIps * ports.size)
+        }
+
+        val preset = PresetCatalog.findById(regionId)
+        val cidrs = asnClient.getPrefixesForAsns(preset.asns) { done, total, asn ->
+            onStatus(getString(R.string.status_fetching_asn, done, total, asn))
+        }
+        if (cidrs.isEmpty()) return emptyList()
+
+        val sampledIps = SubnetSampler.sampleAcross24(
+            cidrStrings = cidrs,
+            maxCount = maxIps,
+            cooldownIps = cooldownIps
+        )
+        return IpFilter.orderByPortRoundRobin(sampledIps, ports)
+    }
+
+    private suspend fun runAutoUpload(regionId: String, config: ScanConfig) {
+        _progressFlow.value = _progressFlow.value.copy(
+            phase = ScanPhase.UPLOADING,
+            statusDetail = getString(R.string.status_uploading)
+        )
+        val unuploaded = database.getAllResults().filter { !it.uploaded }
+        val report = ingestClient.uploadHits(
+            workerUrl = settings.getWorkerUrl(),
+            bearerToken = settings.getBearerToken(),
+            hits = unuploaded,
+            onlyClean = config.onlyCleanUpload,
+            onlyResidential = config.onlyResidentialUpload,
+            regionId = regionId
+        )
+        if (report.uploadedEndpoints.isNotEmpty()) {
+            database.markUploaded(report.uploadedEndpoints)
+            _hitsFlow.value = database.getAllResults()
+        }
+        val summary = if (report.ok) {
+            "${getString(R.string.status_upload_ok, report.submittedCount)} (${report.message})"
+        } else {
+            getString(R.string.status_upload_failed, report.message)
+        }
+        _progressFlow.value = _progressFlow.value.copy(
+            phase = ScanPhase.COMPLETED,
+            lastUploadSummary = summary
+        )
+        _queueStatusFlow.value = ingestClient.fetchStatus(
+            settings.getWorkerUrl(),
+            settings.getBearerToken()
+        )
+    }
+
+    private fun requestStopInternal(reason: StopReason) {
+        stopReason.compareAndSet(StopReason.NONE, reason)
+        scanJob?.cancel()
+    }
+
+    private fun triggerLowBatteryPause() {
+        if (scanJob?.isActive == true) {
+            requestStopInternal(StopReason.LOW_BATTERY)
+        }
+    }
+
+    private fun isCurrentBatteryTooLowUnplugged(): Boolean {
+        val sticky = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return false
+        return isBatteryTooLowUnplugged(sticky)
+    }
+
+    private fun isBatteryTooLowUnplugged(intent: Intent): Boolean {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (level < 0 || scale <= 0) return false
+        val pct = (level * 100) / scale
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL ||
+            plugged != 0
+        return !isCharging && pct < LOW_BATTERY_THRESHOLD_PCT
+    }
+
+    private fun registerBatteryMonitor() {
+        if (!batteryReceiverRegistered.compareAndSet(false, true)) return
+        val ok = runCatching {
+            val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(batteryReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(batteryReceiver, filter)
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            batteryReceiverRegistered.set(false)
+        }
+    }
+
+    private fun unregisterBatteryMonitor() {
+        if (!batteryReceiverRegistered.compareAndSet(true, false)) return
+        runCatching { unregisterReceiver(batteryReceiver) }
+    }
+
+    private fun acquireWakeLockSafe() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    private fun releaseWakeLockSafe() {
+        runCatching {
+            val wl = wakeLock
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val existing = nm.getNotificationChannel(CHANNEL_ID)
+        if (existing == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notif_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notif_channel_desc)
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(contentText: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, ScanForegroundService::class.java).apply {
+            action = ACTION_STOP_SCAN
+        }
+        val stopPending = PendingIntent.getService(
+            this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_radar)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(openPending)
+            .addAction(R.drawable.ic_stop, getString(R.string.action_stop), stopPending)
+            .build()
+    }
+
+    private fun promoteToForeground(text: String) {
+        runCatching {
+            val notification = buildNotification(text)
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                } else {
+                    0
+                }
+            )
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(NOTIFICATION_ID, buildNotification(text))
+        }
+    }
+
+    private fun stopForegroundAndSelf() {
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    companion object {
+        const val ACTION_START_SCAN = "io.github.cfedgescanner.action.START_SCAN"
+        const val ACTION_RESUME_SCAN = "io.github.cfedgescanner.action.RESUME_SCAN"
+        const val ACTION_STOP_SCAN = "io.github.cfedgescanner.action.STOP_SCAN"
+
+        private const val CHANNEL_ID = "cf_edge_scan_channel"
+        private const val NOTIFICATION_ID = 1042
+        private const val WAKE_LOCK_TAG = "CFEdgeScanner:ScanWakeLock"
+        private const val WAKE_LOCK_TIMEOUT_MS = 45L * 60L * 1000L
+        private const val LOW_BATTERY_THRESHOLD_PCT = 20
+
+        @Volatile
+        private var activeService: ScanForegroundService? = null
+
+        private val _progressFlow = MutableStateFlow(ScanProgress())
+        val progressFlow: StateFlow<ScanProgress> = _progressFlow.asStateFlow()
+
+        private val _hitsFlow = MutableStateFlow<List<HitResult>>(emptyList())
+        val hitsFlow: StateFlow<List<HitResult>> = _hitsFlow.asStateFlow()
+
+        private val _queueStatusFlow = MutableStateFlow(QueueStatus())
+        val queueStatusFlow: StateFlow<QueueStatus> = _queueStatusFlow.asStateFlow()
+
+        fun startScan(context: Context) {
+            val intent = Intent(context, ScanForegroundService::class.java).apply {
+                action = ACTION_START_SCAN
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun resumeScan(context: Context) {
+            val intent = Intent(context, ScanForegroundService::class.java).apply {
+                action = ACTION_RESUME_SCAN
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopScan() {
+            activeService?.requestStopInternal(StopReason.USER)
+        }
+
+        suspend fun loadPersistedState(context: Context) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val db = ScannerDatabase.getInstance(context)
+            val settings = SecureSettingsStore.getInstance(context)
+            db.pruneExpiredScannedIps()
+            val hits = db.getAllResults()
+            _hitsFlow.value = hits
+            val current = _progressFlow.value
+            if (!current.isActive) {
+                val validHits = hits.count { !it.isSelfExit }
+                val resHits = hits.count { !it.isSelfExit && it.isTrueResidential }
+                val selfBlocked = hits.count { it.isSelfExit }
+                _progressFlow.value = current.copy(
+                    regionId = settings.getSelectedRegionId(),
+                    profile = settings.getScanProfile(),
+                    hitCount = validHits,
+                    residentialCount = resHits,
+                    selfExitBlockedCount = selfBlocked,
+                    hasCheckpoint = db.hasCheckpoint()
+                )
+            }
+        }
+
+        suspend fun clearResults(context: Context) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val db = ScannerDatabase.getInstance(context)
+            db.clearResults()
+            db.clearCheckpoint()
+            _hitsFlow.value = emptyList()
+            val cur = _progressFlow.value
+            if (!cur.isActive) {
+                _progressFlow.value = cur.copy(
+                    phase = ScanPhase.IDLE,
+                    scannedCount = 0,
+                    totalPlanned = 0,
+                    hitCount = 0,
+                    residentialCount = 0,
+                    selfExitBlockedCount = 0,
+                    hasCheckpoint = false,
+                    batteryPaused = false,
+                    statusDetail = ""
+                )
+            }
+        }
+
+        suspend fun refreshQueueStatus(context: Context): QueueStatus =
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val settings = SecureSettingsStore.getInstance(context)
+                val status = IngestClient().fetchStatus(
+                    workerUrl = settings.getWorkerUrl(),
+                    bearerToken = settings.getBearerToken()
+                )
+                _queueStatusFlow.value = status
+                status
+            }
+
+        suspend fun uploadCurrentHits(context: Context): UploadReport =
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val db = ScannerDatabase.getInstance(context)
+                val settings = SecureSettingsStore.getInstance(context)
+                val hits = db.getAllResults()
+                val report = IngestClient().uploadHits(
+                    workerUrl = settings.getWorkerUrl(),
+                    bearerToken = settings.getBearerToken(),
+                    hits = hits,
+                    onlyClean = settings.isOnlyCleanUpload(),
+                    onlyResidential = settings.isOnlyResidentialUpload(),
+                    regionId = settings.getSelectedRegionId()
+                )
+                if (report.uploadedEndpoints.isNotEmpty()) {
+                    db.markUploaded(report.uploadedEndpoints)
+                    _hitsFlow.value = db.getAllResults()
+                }
+                if (report.ok) {
+                    _queueStatusFlow.value = IngestClient().fetchStatus(
+                        settings.getWorkerUrl(),
+                        settings.getBearerToken()
+                    )
+                }
+                report
+            }
+    }
+}

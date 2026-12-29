@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Primary accent (Apple Blue - single primary action highlight) -->
+    <color name="accent_primary">#0071E3</color>
+    <color name="accent_primary_pressed">#005BB5</color>
+    <color name="accent_danger">#D93025</color>
+
+    <!-- Surfaces (Light mode - Apple HIG / Linear) -->
+    <color name="bg_window">#F5F5F7</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_surface_subtle">#F2F2F7</color>
+    <color name="border_subtle">#E5E5EA</color>
+
+    <!-- Typography -->
+    <color name="text_primary">#1D1D1F</color>
+    <color name="text_secondary">#6E6E73</color>
+    <color name="text_tertiary">#8E8E93</color>
+
+    <!-- Semantic badge pills -->
+    <color name="pill_neutral_bg">#EFEFF4</color>
+    <color name="pill_neutral_fg">#48484A</color>
+    <color name="pill_green_bg">#E6F4EA</color>
+    <color name="pill_green_fg">#137333</color>
+    <color name="pill_amber_bg">#FEF3E2</color>
+    <color name="pill_amber_fg">#9A5B00</color>
+    <color name="pill_red_bg">#FCE8E6</color>
+    <color name="pill_red_fg">#B3261E</color>
+
+    <!-- Chip selection -->
+    <color name="chip_checked_bg">#1D1D1F</color>
+    <color name="chip_checked_fg">#FFFFFF</color>
+    <color name="chip_unchecked_bg">#FFFFFF</color>
+    <color name="chip_unchecked_fg">#1D1D1F</color>
+</resources>

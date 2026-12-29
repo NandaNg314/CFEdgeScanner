@@ -1,0 +1,11 @@
+[Unit]
+Description=Consume Cloudflare KV mobile candidate queue every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10:00
+RandomizedDelaySec=60
+Persistent=false
+Unit=mobile-queue-consumer.service
+
+[Install]
+WantedBy=timers.target

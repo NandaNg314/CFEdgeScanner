@@ -1,0 +1,434 @@
+package io.github.cfedgescanner.core
+
+import io.github.cfedgescanner.core.MiniJson.booleanOrNull
+import io.github.cfedgescanner.core.MiniJson.intOrNull
+import io.github.cfedgescanner.core.MiniJson.stringOrNull
+import io.github.cfedgescanner.model.HitResult
+import io.github.cfedgescanner.model.ImportConfigResult
+import java.net.URI
+import java.security.MessageDigest
+import java.util.Base64
+
+data class HttpResponseData(
+    val statusCode: Int,
+    val statusLine: String,
+    val headers: Map<String, List<String>>,
+    val body: String
+) {
+    fun firstHeader(name: String): String? =
+        headers[name.lowercase()]?.firstOrNull()
+
+    fun allHeaderValuesJoined(): String = buildString {
+        for ((k, values) in headers) {
+            for (v in values) {
+                append(k).append(": ").append(v).append('\n')
+            }
+        }
+    }
+}
+
+data class ProbeValidationResult(
+    val passed: Boolean,
+    val colo: String = "",
+    val reason: String = ""
+)
+
+data class IppureInfo(
+    val exitIp: String,
+    val fraudScore: Int,
+    val isResidential: Boolean,
+    val isBroadcast: Boolean,
+    val realCountry: String,
+    val asn: Int,
+    val org: String,
+    val isSelfExit: Boolean
+)
+
+/**
+ * Pure-logic HTTP/Trace/WebSocket/IPPure response parsers, sorting and upload filters.
+ * 纯逻辑探针响应解析、校验、防假出口识别、排序与上传筛选工具。
+ */
+object ProbeParser {
+
+    private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    private val COLO_REGEX = Regex("^[A-Z]{3}$")
+    private val CF_RAY_COLO_REGEX = Regex("-([A-Za-z]{3})$")
+    private val ISO_COUNTRY_REGEX = Regex("^[A-Za-z]{2}$")
+    private val RESERVED_COUNTRY_CODES = setOf("XX", "ZZ", "T1", "A1", "A2", "O1")
+
+    /**
+     * Returns true if [value] contains any ASCII control char (<= 0x1F, 0x7F) or space (0x20).
+     * 防止 CRLF / 控制字符 / 空白注入 HTTP 请求行或响应头。
+     */
+    fun hasControlOrWhitespace(value: String): Boolean =
+        value.any { it.code <= 0x20 || it.code == 0x7F }
+
+    /**
+     * Validates SNI/Host header value: non-empty, no whitespace/control chars, and no '/', '@', ':', '\\'.
+     */
+    fun isSafeSniHost(host: String): Boolean {
+        if (host.isEmpty() || hasControlOrWhitespace(host)) return false
+        for (ch in host) {
+            if (ch == '/' || ch == '@' || ch == ':' || ch == '\\') return false
+        }
+        return true
+    }
+
+    /**
+     * Validates HTTP probe path: starts with '/' and contains no whitespace or control characters.
+     */
+    fun isSafeProbePath(path: String): Boolean {
+        if (path.isEmpty() || !path.startsWith("/")) return false
+        return !hasControlOrWhitespace(path)
+    }
+
+    /**
+     * Validates Bearer Token: non-empty and free of whitespace or control characters.
+     */
+    fun isSafeBearerToken(token: String): Boolean {
+        if (token.isEmpty()) return false
+        return !hasControlOrWhitespace(token)
+    }
+
+    /**
+     * Validates strict HTTPS Worker base URL via java.net.URI:
+     * requires https scheme, non-blank host, and forbids userInfo, query, fragment, and control chars.
+     */
+    fun isSafeWorkerUrl(url: String): Boolean {
+        if (url.isEmpty() || hasControlOrWhitespace(url)) return false
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        val host = uri.host
+        if (host.isNullOrBlank() || !isSafeSniHost(host)) return false
+        if (uri.rawUserInfo != null) return false
+        if (uri.rawQuery != null) return false
+        if (uri.rawFragment != null) return false
+        return true
+    }
+
+    /**
+     * Parses raw HTTP/1.x response text (headers + body), including chunked transfer decoding.
+     */
+    fun parseHttpResponse(rawResponse: String): HttpResponseData? {
+        if (rawResponse.isBlank()) return null
+        val crlfSplit = rawResponse.indexOf("\r\n\r\n")
+        val lfSplit = rawResponse.indexOf("\n\n")
+        val (headSection, rawBody) = when {
+            crlfSplit >= 0 && (lfSplit < 0 || crlfSplit < lfSplit) ->
+                rawResponse.substring(0, crlfSplit) to rawResponse.substring(crlfSplit + 4)
+            lfSplit >= 0 ->
+                rawResponse.substring(0, lfSplit) to rawResponse.substring(lfSplit + 2)
+            else -> rawResponse to ""
+        }
+
+        val lines = headSection.split(Regex("\r?\n")).filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val statusLine = lines[0].trim()
+        if (!statusLine.startsWith("HTTP/", ignoreCase = true)) return null
+        val statusParts = statusLine.split(Regex("\\s+"))
+        val statusCode = statusParts.getOrNull(1)?.toIntOrNull() ?: return null
+
+        val headers = LinkedHashMap<String, MutableList<String>>()
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val name = line.substring(0, colon).trim().lowercase()
+            val value = line.substring(colon + 1).trim()
+            headers.getOrPut(name) { ArrayList(2) }.add(value)
+        }
+
+        val isChunked = headers["transfer-encoding"]?.any {
+            it.contains("chunked", ignoreCase = true)
+        } == true
+        val decodedBody = if (isChunked) decodeChunkedBody(rawBody) else rawBody
+
+        return HttpResponseData(
+            statusCode = statusCode,
+            statusLine = statusLine,
+            headers = headers,
+            body = decodedBody
+        )
+    }
+
+    /**
+     * Decodes HTTP/1.1 Transfer-Encoding: chunked body safely.
+     */
+    fun decodeChunkedBody(raw: String): String {
+        val sb = StringBuilder()
+        var pos = 0
+        val len = raw.length
+        while (pos < len) {
+            val lineEnd = raw.indexOf('\n', pos)
+            if (lineEnd < 0) break
+            val sizeLine = raw.substring(pos, lineEnd).trim().substringBefore(';').trim()
+            val chunkSize = sizeLine.toIntOrNull(16) ?: return raw
+            if (chunkSize < 0) return raw
+            pos = lineEnd + 1
+            if (chunkSize == 0) break
+            val end = (pos + chunkSize).coerceAtMost(len)
+            sb.append(raw, pos, end)
+            pos = end
+            if (pos < len && raw[pos] == '\r') pos++
+            if (pos < len && raw[pos] == '\n') pos++
+        }
+        return if (sb.isEmpty()) raw else sb.toString()
+    }
+
+    /**
+     * Validates GENERIC_TRACE mode:
+     * - HTTP 200
+     * - server header contains "cloudflare"
+     * - cf-ray header present
+     * - trace body h= matches expectedSniHost (prevents Host rewriting proxies)
+     * - trace body colo= is a 3-letter IATA code
+     */
+    fun validateGenericTrace(
+        response: HttpResponseData,
+        expectedSniHost: String
+    ): ProbeValidationResult {
+        if (response.statusCode != 200) {
+            return ProbeValidationResult(false, reason = "status=${response.statusCode}")
+        }
+        val server = response.firstHeader("server").orEmpty()
+        if (!server.contains("cloudflare", ignoreCase = true)) {
+            return ProbeValidationResult(false, reason = "missing cloudflare server header")
+        }
+        val cfRay = response.firstHeader("cf-ray").orEmpty()
+        if (cfRay.isBlank()) {
+            return ProbeValidationResult(false, reason = "missing cf-ray")
+        }
+
+        val traceMap = HashMap<String, String>()
+        for (line in response.body.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq > 0) {
+                val k = line.substring(0, eq).trim()
+                val v = line.substring(eq + 1).trim()
+                traceMap[k] = v
+            }
+        }
+
+        val hostField = traceMap["h"].orEmpty()
+        if (!hostField.equals(expectedSniHost.trim(), ignoreCase = true)) {
+            return ProbeValidationResult(false, reason = "host mismatch: h=$hostField")
+        }
+
+        val colo = traceMap["colo"].orEmpty().uppercase()
+        if (!COLO_REGEX.matches(colo)) {
+            return ProbeValidationResult(false, reason = "invalid colo=$colo")
+        }
+
+        return ProbeValidationResult(true, colo = colo)
+    }
+
+    /**
+     * Validates CUSTOM_HTTP mode:
+     * - statusCode == expectedStatus
+     * - server contains "cloudflare"
+     * - cf-ray present
+     * - if expectedHeaderSubstr non-blank, response headers contain it (case-insensitive)
+     */
+    fun validateCustomHttp(
+        response: HttpResponseData,
+        expectedStatus: Int,
+        expectedHeaderSubstr: String
+    ): ProbeValidationResult {
+        if (response.statusCode != expectedStatus) {
+            return ProbeValidationResult(false, reason = "status=${response.statusCode} != $expectedStatus")
+        }
+        val server = response.firstHeader("server").orEmpty()
+        if (!server.contains("cloudflare", ignoreCase = true)) {
+            return ProbeValidationResult(false, reason = "missing cloudflare server header")
+        }
+        val cfRay = response.firstHeader("cf-ray").orEmpty()
+        if (cfRay.isBlank()) {
+            return ProbeValidationResult(false, reason = "missing cf-ray")
+        }
+
+        val expectedSub = expectedHeaderSubstr.trim()
+        if (expectedSub.isNotEmpty()) {
+            val joined = response.allHeaderValuesJoined()
+            if (!joined.contains(expectedSub, ignoreCase = true)) {
+                return ProbeValidationResult(false, reason = "expected header keyword not found")
+            }
+        }
+
+        val colo = extractColoFromCfRay(cfRay)
+        return ProbeValidationResult(true, colo = colo)
+    }
+
+    fun extractColoFromCfRay(cfRay: String): String {
+        val m = CF_RAY_COLO_REGEX.find(cfRay.trim()) ?: return ""
+        return m.groupValues[1].uppercase()
+    }
+
+    /**
+     * Computes RFC 6455 Sec-WebSocket-Accept from Sec-WebSocket-Key.
+     */
+    fun computeWebSocketAccept(secWebSocketKey: String): String {
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val digest = sha1.digest((secWebSocketKey.trim() + WS_MAGIC_GUID).toByteArray(Charsets.US_ASCII))
+        return Base64.getEncoder().encodeToString(digest)
+    }
+
+    /**
+     * Validates RFC 6455 WebSocket upgrade response (101 + exact Sec-WebSocket-Accept + Cloudflare header).
+     */
+    fun validateWebSocketHandshake(response: HttpResponseData, sentKey: String): Boolean {
+        if (response.statusCode != 101) return false
+        val server = response.firstHeader("server").orEmpty()
+        val cfRay = response.firstHeader("cf-ray").orEmpty()
+        val hasCloudflare = server.contains("cloudflare", ignoreCase = true) || cfRay.isNotBlank()
+        if (!hasCloudflare) return false
+
+        val accept = response.firstHeader("sec-websocket-accept")?.trim().orEmpty()
+        if (accept.isEmpty()) return false
+        val expectedAccept = computeWebSocketAccept(sentKey)
+        return accept == expectedAccept
+    }
+
+    /**
+     * Parses https://my.ippure.com/v1/info JSON and flags self-exit false positives immediately.
+     */
+    fun parseIppureInfo(jsonText: String, selfPublicIp: String?): IppureInfo? {
+        val trimmed = jsonText.trim()
+        val jsonStart = trimmed.indexOf('{')
+        val jsonEnd = trimmed.lastIndexOf('}')
+        if (jsonStart < 0 || jsonEnd <= jsonStart) return null
+        val obj = MiniJson.parseObject(trimmed.substring(jsonStart, jsonEnd + 1)) ?: return null
+
+        val exitIp = obj.stringOrNull("ip", "query")?.trim().orEmpty()
+        if (exitIp.isEmpty()) return null
+
+        val fraudScore = obj.intOrNull("fraudScore", "fraud_score", "riskScore") ?: -1
+        val isResidential = obj.booleanOrNull("isResidential", "is_residential") ?: false
+        val isBroadcast = obj.booleanOrNull("isBroadcast", "is_broadcast") ?: false
+        val realCountry = obj.stringOrNull("countryCode", "country_code", "country")
+            ?.trim()?.uppercase().orEmpty()
+        val asn = obj.intOrNull("asn") ?: 0
+        val org = obj.stringOrNull("asOrganization", "as_organization", "org", "isp")?.trim().orEmpty()
+
+        val selfIpClean = selfPublicIp?.trim().orEmpty()
+        val isSelfExit = selfIpClean.isNotEmpty() && exitIp.equals(selfIpClean, ignoreCase = true)
+
+        return IppureInfo(
+            exitIp = exitIp,
+            fraudScore = fraudScore,
+            isResidential = isResidential,
+            isBroadcast = isBroadcast,
+            realCountry = realCountry,
+            asn = asn,
+            org = org,
+            isSelfExit = isSelfExit
+        )
+    }
+
+    /**
+     * Parses one-click JSON configuration payload for Settings import.
+     * Supports {"workerUrl":"...","token":"...","sniHost":"...","probePath":"...","expectStatus":302,"expectHeader":"..."}.
+     */
+    fun parseImportConfigJson(jsonText: String): ImportConfigResult? {
+        val obj = MiniJson.parseObject(jsonText.trim()) ?: return null
+        val workerUrl = obj.stringOrNull("workerUrl", "worker_url", "url")?.trim()?.takeIf { it.isNotEmpty() }
+        val token = obj.stringOrNull("token", "ingestToken", "bearerToken", "authToken")?.trim()?.takeIf { it.isNotEmpty() }
+        val sniHost = obj.stringOrNull("sniHost", "sni_host", "sni")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawProbePath = obj.stringOrNull("probePath", "probe_path", "path")?.trim()?.takeIf { it.isNotEmpty() }
+        val probePath = rawProbePath?.let { if (it.startsWith("/")) it else "/$it" }
+        val expectStatus = obj.intOrNull("expectStatus", "expect_status", "status")?.takeIf { it in 100..599 }
+        val expectHeader = obj.stringOrNull("expectHeader", "expect_header", "header")
+
+        if (workerUrl == null && token == null && sniHost == null && probePath == null && expectStatus == null && expectHeader == null) {
+            return null
+        }
+
+        // Strict HTTPS URI & CRLF / control-character injection checks
+        if (workerUrl != null && !isSafeWorkerUrl(workerUrl)) return null
+        if (token != null && !isSafeBearerToken(token)) return null
+        if (sniHost != null && !isSafeSniHost(sniHost)) return null
+        if (probePath != null && !isSafeProbePath(probePath)) return null
+        if (expectHeader != null && expectHeader.any { it.code < 0x20 || it.code == 0x7F }) return null
+
+        return ImportConfigResult(
+            workerUrl = workerUrl?.trimEnd('/'),
+            token = token,
+            sniHost = sniHost,
+            probePath = probePath,
+            expectStatus = expectStatus,
+            expectHeader = expectHeader?.trim()
+        )
+    }
+
+    /**
+     * Real-time display sort:
+     * 1) Non-self-exit before blocked self-exit
+     * 2) True residential (isResidential && !isBroadcast) pinned on top, then broadcast residential, then datacenter
+     * 3) Lower fraudScore first (unknown -1 ranked after scored hits)
+     * 4) Lower TLS latency first
+     */
+    fun sortHits(hits: List<HitResult>): List<HitResult> {
+        return hits.sortedWith(
+            compareBy<HitResult>(
+                { if (it.isSelfExit) 1 else 0 },
+                {
+                    when {
+                        it.isTrueResidential -> 0
+                        it.isResidential -> 1
+                        else -> 2
+                    }
+                },
+                { if (it.fraudScore in 0..100) it.fraudScore else 101 },
+                { it.tlsMs },
+                { it.endpoint }
+            )
+        )
+    }
+
+    /**
+     * Filters hits eligible for Worker upload:
+     * - ALWAYS blocks port 80 and self-exit false positives (isSelfExit == true)
+     * - Optional clean filter: fraudScore in 0..60
+     * - Optional true-residential filter: isResidential && !isBroadcast
+     */
+    fun filterHitsForUpload(
+        hits: List<HitResult>,
+        onlyClean: Boolean,
+        onlyResidential: Boolean
+    ): List<HitResult> {
+        return sortHits(hits).filter { hit ->
+            if (hit.port == 80) return@filter false
+            if (hit.isSelfExit) return@filter false
+            if (onlyClean && hit.fraudScore !in 0..60) return@filter false
+            if (onlyResidential && !hit.isTrueResidential) return@filter false
+            true
+        }
+    }
+
+    /**
+     * Formats a hit line for extra.txt / Worker ingest: ip:port#cc=XX
+     * Skips reserved/non-country codes (XX/ZZ/T1/A1/A2/O1).
+     */
+    fun formatExtraTxtLine(hit: HitResult): String {
+        val cc = hit.realCountry.trim().uppercase()
+        return if (ISO_COUNTRY_REGEX.matches(cc) && cc !in RESERVED_COUNTRY_CODES) {
+            "${hit.ip}:${hit.port}#cc=$cc"
+        } else {
+            "${hit.ip}:${hit.port}"
+        }
+    }
+
+    /**
+     * Formats a hit line with human-readable remark metadata.
+     */
+    fun formatDetailedLine(hit: HitResult): String {
+        val cc = hit.realCountry.trim().uppercase().ifEmpty { hit.colo.ifEmpty { "XX" } }
+        val kind = when {
+            hit.isSelfExit -> "SELF"
+            hit.isTrueResidential -> "RES"
+            hit.isResidential -> "BCAST"
+            else -> "DC"
+        }
+        val risk = if (hit.fraudScore in 0..100) "R${hit.fraudScore.toString().padStart(2, '0')}" else "R--"
+        return "${hit.ip}:${hit.port}#${cc}_${kind}_${risk}_${hit.tlsMs}ms"
+    }
+}

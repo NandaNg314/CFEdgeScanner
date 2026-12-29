@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Edition & Top Bar -->
+    <string name="edition_oss">开源版</string>
+    <string name="edition_personal">自用版</string>
+    <string name="cd_settings">设置</string>
+    <string name="cd_back">返回</string>
+    <string name="cd_refresh">刷新队列状态</string>
+
+    <!-- Region Presets -->
+    <string name="section_region">目标地区</string>
+    <string name="region_sg">新加坡 SG</string>
+    <string name="region_hk">香港 HK</string>
+    <string name="region_jp">日本 JP</string>
+    <string name="region_us">美国 US</string>
+    <string name="region_kr">韩国 KR</string>
+    <string name="region_tw">台湾 TW</string>
+    <string name="region_eu">欧洲 EU</string>
+    <string name="region_custom">导入自定义</string>
+    <string name="custom_targets_summary">已导入：%1$d 个 ASN · %2$d 个 CIDR · %3$d 个 IP</string>
+    <string name="custom_targets_empty_hint">点击“导入自定义”粘贴 ASN / CIDR / IP 或选择文件</string>
+    <string name="action_edit_custom">编辑</string>
+
+    <!-- Profile -->
+    <string name="section_profile">扫描档位</string>
+    <string name="profile_gentle">温和低特征（默认）</string>
+    <string name="profile_normal">正常档</string>
+    <string name="profile_gentle_desc">仅扫 443，限速 20/s，跨 /24 打散，封顶 1500 IP 或命中 20 个即停。</string>
+    <string name="profile_normal_desc">更高并发，多端口轮扫，命中 /24 自动深挖 16 个随机 IP；未充电且电量低于 20% 自动暂停存断点。</string>
+
+    <!-- Control Card -->
+    <string name="action_start_scan">开始扫描</string>
+    <string name="action_stop">停止扫描</string>
+    <string name="action_resume">续扫断点</string>
+    <string name="action_clear">清空结果</string>
+    <string name="metric_scanned">已扫</string>
+    <string name="metric_rate">速率</string>
+    <string name="metric_hits">有效命中</string>
+    <string name="metric_residential">真家宽</string>
+    <string name="rate_format">%1$.1f/s</string>
+    <string name="progress_ratio_format">%1$d / %2$d</string>
+    <string name="status_idle">就绪</string>
+    <string name="status_checking_self_ip">正在获取本机公网 IP...</string>
+    <string name="status_fetching_asn">正在加载 ASN 网段（%1$d/%2$d · AS%3$d）...</string>
+    <string name="status_scanning_region">正在跨 /24 打散扫描 %1$s...</string>
+    <string name="status_low_battery_paused">电量低于 20% 且未充电，已自动暂停并保存断点。</string>
+    <string name="status_paused_by_user">已手动停止，进度断点已保存。</string>
+    <string name="status_completed_hit_cap">已达到命中封顶（有效命中 %1$d 个），自动停止。</string>
+    <string name="status_completed_summary">扫描完成：有效命中 %1$d 个（真家宽 %2$d 个）。</string>
+    <string name="status_uploading">正在上传符合条件的节点至 Worker...</string>
+    <string name="status_upload_ok">已上传 %1$d 个节点</string>
+    <string name="status_upload_failed">上传失败：%1$s</string>
+    <string name="error_empty_sni_host">SNI 域名为空，请先前往设置页填写。</string>
+    <string name="error_no_candidates">未解析到可扫描的公网 IP 候选（可能均在冷却期或排除段内）。</string>
+    <string name="self_ip_banner_format">本机出口：%1$s（已拦截假出口 %2$d 个）</string>
+
+    <!-- Sync & Export Card -->
+    <string name="section_sync">同步与导出</string>
+    <string name="queue_unconfigured">未配置 Worker（请前往设置填写 URL 与 Token）</string>
+    <string name="queue_status_online">队列排队：%1$d · 最近消费：%2$s</string>
+    <string name="queue_status_error">Worker 暂不可达：%1$s</string>
+    <string name="queue_never_consumed">暂无</string>
+    <string name="switch_only_clean">仅上传洁净 (R≤60)</string>
+    <string name="switch_only_residential">仅上传真家宽</string>
+    <string name="switch_auto_upload">扫完自动上传</string>
+    <string name="action_upload">一键上传</string>
+    <string name="action_copy_export">复制 / 导出</string>
+    <string name="export_dialog_title">复制或导出节点</string>
+    <string name="export_opt_extra_txt">复制 extra.txt 格式 (ip:port#cc=XX)</string>
+    <string name="export_opt_detailed">复制带备注详情</string>
+    <string name="export_opt_save_file">导出为 .txt 文件</string>
+    <string name="toast_copied_count">已复制 %1$d 个节点</string>
+    <string name="toast_exported_count">已导出 %1$d 个节点</string>
+    <string name="toast_no_exportable">暂无可导出的有效节点</string>
+    <string name="toast_cleared">已清空扫描结果与断点</string>
+    <string name="toast_upload_done">上传成功：%1$d 个节点（分 %2$d 批）</string>
+    <string name="toast_upload_empty">当前筛选条件下无待上传节点</string>
+    <string name="toast_upload_err">上传失败：%1$s</string>
+
+    <!-- Results List -->
+    <string name="section_results_default">命中节点</string>
+    <string name="section_results">命中节点（%1$d）</string>
+    <string name="results_empty">暂无命中节点。选择目标地区后点击“开始扫描”。</string>
+    <string name="badge_residential">真家宽</string>
+    <string name="badge_broadcast">广播</string>
+    <string name="badge_datacenter">机房</string>
+    <string name="badge_self_exit">已拦截假出口</string>
+    <string name="badge_ws">WS</string>
+    <string name="badge_uploaded">已上传</string>
+    <string name="risk_format">R%1$02d</string>
+    <string name="risk_unknown">R--</string>
+    <string name="latency_format">%1$d ms</string>
+
+    <!-- Custom Targets Dialog -->
+    <string name="dialog_custom_title">导入或粘贴自定义目标</string>
+    <string name="dialog_custom_hint">支持每行粘贴 ASN（AS3758 / 3758）、CIDR（x.x.x.0/24）、IP 或 IP:port...</string>
+    <string name="action_import_file">导入 .txt / .csv 文件</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+    <string name="toast_imported_file">已从文件读取 %1$d 行</string>
+
+    <!-- Foreground Notification -->
+    <string name="notif_channel_name">边缘扫描进度</string>
+    <string name="notif_channel_desc">展示扫描进度并提供快捷停止控制</string>
+    <string name="notif_preparing">正在准备扫描目标...</string>
+    <string name="notif_resuming">正在从断点续扫...</string>
+    <string name="notif_progress_format">已扫 %1$d/%2$d · 命中 %3$d（家宽 %4$d）</string>
+
+    <!-- Settings Screen -->
+    <string name="title_settings">设置</string>
+    <string name="settings_section_probe">TLS 探针校验配置</string>
+    <string name="probe_mode_trace">通用 Trace</string>
+    <string name="probe_mode_custom">自定义 HTTP</string>
+    <string name="label_sni_host">SNI / Host 域名</string>
+    <string name="hint_sni_host">speed.cloudflare.com</string>
+    <string name="label_probe_path">探测路径</string>
+    <string name="hint_probe_path">/cdn-cgi/trace</string>
+    <string name="label_expect_status">预期状态码</string>
+    <string name="label_expect_header">响应头包含关键字（可选）</string>
+    <string name="hint_expect_header">例如 /login</string>
+    <string name="switch_ws_probe">启用 RFC 6455 WebSocket 握手校验</string>
+
+    <string name="settings_section_ports">正常档多端口选择</string>
+    <string name="settings_ports_hint">443 端口始终首轮优先；温和档仅扫 443 端口。</string>
+
+    <string name="settings_section_worker">Worker 同步配置（加密存储）</string>
+    <string name="worker_keystore_warn">系统 KeyStore 异常（%1$s），凭据不会被明文保存。</string>
+    <string name="label_worker_url">Worker HTTPS 地址</string>
+    <string name="hint_worker_url">https://ingest.example.com</string>
+    <string name="label_bearer_token">Bearer Token</string>
+    <string name="hint_bearer_token">仅安全存入 EncryptedSharedPreferences</string>
+    <string name="action_import_json">一键导入 JSON</string>
+    <string name="action_test_worker">测试连通</string>
+    <string name="dialog_import_json_title">粘贴 JSON 配置导入</string>
+    <string name="dialog_import_json_hint">{\"workerUrl\":\"https://ingest.example.com\",\"token\":\"...\"}</string>
+    <string name="toast_json_imported">JSON 配置已加密导入</string>
+    <string name="toast_json_invalid">JSON 格式无效或 Worker 地址非 HTTPS</string>
+    <string name="toast_worker_ok">连通正常 · 队列排队 %1$d 条</string>
+    <string name="toast_worker_fail">连接失败：%1$s</string>
+    <string name="toast_settings_saved">设置已保存</string>
+    <string name="toast_invalid_input">SNI、路径、HTTPS 地址或 Token 格式无效（禁止空白或控制字符）</string>
+    <string name="toast_keystore_save_failed">KeyStore 不可用，凭据未写入</string>
+
+    <string name="settings_section_app">应用与维护</string>
+    <string name="label_language">界面语言</string>
+    <string name="lang_system">跟随系统</string>
+    <string name="lang_en">English</string>
+    <string name="lang_zh_cn">简体中文</string>
+    <string name="action_clear_cooldown">清理 30 天冷却缓存（当前 %1$d 个 IP）</string>
+    <string name="toast_cooldown_cleared">冷却缓存已清理</string>
+    <string name="compliance_notice">本工具仅用于合法授权的网络诊断与连通性研究，请遵守当地法律法规与运营商合理使用规范。</string>
+</resources>

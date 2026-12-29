@@ -1,0 +1,45 @@
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Root module build outputs (NEVER commit personal ZIP or compiled binaries)
+module/dist/
+module/template/bin/
+module/daemon/*.exe
+module/daemon/cfedge-daemon*
+
+# Local environment & IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Private signing keys & personal production overrides (NEVER commit)
+signing/
+*.jks
+*.keystore
+*.p12
+local.personal.properties
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Secrets & local handoff notes
+.env
+.env.*
+*.key
+*.pem
+handoff.md
+HANDOFF.md
+AGENT_HANDOFF.md

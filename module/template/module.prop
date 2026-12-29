@@ -1,0 +1,6 @@
+id=cfedge_scanner
+name=CFEdge Scanner Daemon
+version=v1.0.0
+versionCode=100
+author=CFEdge Contributors
+description=Ultra-low-power silent background Cloudflare edge scanner & IPPure quality verifier (zero WakeLock, traffic-capped, KSU/SukiSU/APatch/Magisk).
