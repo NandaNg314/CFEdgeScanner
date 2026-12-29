@@ -191,6 +191,10 @@
     <string name="toast_keystore_save_failed">KeyStore 不可用，凭据未写入</string>
 
     <string name="settings_section_app">应用与维护</string>
+    <string name="label_theme">外观模式</string>
+    <string name="theme_system">跟随系统</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
     <string name="label_language">界面语言</string>
     <string name="lang_system">跟随系统</string>
     <string name="lang_en">English</string>

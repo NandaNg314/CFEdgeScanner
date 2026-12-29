@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -20,7 +21,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import io.github.cfedgescanner.BuildConfig
@@ -31,6 +34,7 @@ import io.github.cfedgescanner.core.UploadFilterResult
 import io.github.cfedgescanner.data.SecureSettingsStore
 import io.github.cfedgescanner.databinding.ActivityMainBinding
 import io.github.cfedgescanner.databinding.DialogCustomTargetsBinding
+import io.github.cfedgescanner.databinding.ItemMainHeaderBinding
 import io.github.cfedgescanner.model.HitResult
 import io.github.cfedgescanner.model.PresetCatalog
 import io.github.cfedgescanner.model.QueueStatus
@@ -43,13 +47,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Main screen: region preset selection, profile toggle, single primary scan action,
- * real-time progress metrics, Worker queue sync, and sorted node results list.
- * 主界面：地区芯片选择、双档位切换、单一主操作按钮、实时指标与节点结果流。
+ * Main screen hosted in a single truly-virtualized RecyclerView via ConcatAdapter
+ * (non-recycled header binding + recycled hit cards) to prevent onMeasure ANR stalls.
+ * 主界面：单 RecyclerView + ConcatAdapter 真虚拟化架构，杜绝数百条节点展开导致的掉帧卡顿。
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var headerBinding: ItemMainHeaderBinding
     private lateinit var settings: SecureSettingsStore
     private lateinit var adapter: HitResultAdapter
 
@@ -61,7 +66,6 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Proceed with foreground service regardless of permission grant (graceful degradation)
         val resume = pendingStartResume
         pendingStartResume = null
         if (resume != null) {
@@ -86,13 +90,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        settings = SecureSettingsStore.getInstance(this)
+        settings.applySavedThemeMode()
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
+        headerBinding = ItemMainHeaderBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         applySystemBarInsets()
 
-        settings = SecureSettingsStore.getInstance(this)
         setupTopBar()
         setupRegionAndProfileControls()
         setupActionControls()
@@ -111,10 +117,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         suppressUiCallbacks = true
-        binding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
-        binding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
-        binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
-        binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
+        headerBinding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
+        headerBinding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
+        headerBinding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
+        headerBinding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
         suppressUiCallbacks = false
         val maxTlsMs = currentEffectiveMaxTlsMs()
         if (::adapter.isInitialized) {
@@ -156,17 +162,17 @@ class MainActivity : AppCompatActivity() {
     private fun setupRegionAndProfileControls() {
         suppressUiCallbacks = true
         val savedRegion = settings.getSelectedRegionId()
-        binding.chipGroupRegion.check(regionIdToChipId(savedRegion))
+        headerBinding.chipGroupRegion.check(regionIdToChipId(savedRegion))
         updateCustomSummaryVisibility(savedRegion == PresetCatalog.REGION_CUSTOM)
 
         val savedProfile = settings.getScanProfile()
-        binding.toggleProfile.check(
+        headerBinding.toggleProfile.check(
             if (savedProfile == ScanProfile.NORMAL) R.id.btnProfileNormal else R.id.btnProfileGentle
         )
         updateProfileDescription(savedProfile)
         suppressUiCallbacks = false
 
-        binding.chipGroupRegion.setOnCheckedStateChangeListener { _, checkedIds ->
+        headerBinding.chipGroupRegion.setOnCheckedStateChangeListener { _, checkedIds ->
             if (suppressUiCallbacks) return@setOnCheckedStateChangeListener
             val chipId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
             val regionId = chipIdToRegionId(chipId)
@@ -183,11 +189,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnEditCustom.setOnClickListener {
+        headerBinding.btnEditCustom.setOnClickListener {
             showCustomTargetsDialog()
         }
 
-        binding.toggleProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+        headerBinding.toggleProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (suppressUiCallbacks || !isChecked) return@addOnButtonCheckedListener
             val profile = if (checkedId == R.id.btnProfileNormal) {
                 ScanProfile.NORMAL
@@ -200,7 +206,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActionControls() {
-        binding.btnPrimaryAction.setOnClickListener {
+        headerBinding.btnPrimaryAction.setOnClickListener {
             val active = ScanForegroundService.progressFlow.value.isActive
             if (active) {
                 ScanForegroundService.stopScan()
@@ -209,11 +215,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnResume.setOnClickListener {
+        headerBinding.btnResume.setOnClickListener {
             requestPermissionsAndStart(resume = true)
         }
 
-        binding.btnClear.setOnClickListener {
+        headerBinding.btnClear.setOnClickListener {
             if (ScanForegroundService.progressFlow.value.isActive) return@setOnClickListener
             lifecycleScope.launch {
                 ScanForegroundService.clearResults(this@MainActivity)
@@ -224,43 +230,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupSyncControls() {
         suppressUiCallbacks = true
-        binding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
-        binding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
-        binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
-        binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
+        headerBinding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
+        headerBinding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
+        headerBinding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
+        headerBinding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
         suppressUiCallbacks = false
 
-        binding.switchOnlyClean.setOnCheckedChangeListener { _, isChecked ->
+        headerBinding.switchOnlyClean.setOnCheckedChangeListener { _, isChecked ->
             if (!suppressUiCallbacks) {
                 settings.setOnlyCleanUpload(isChecked)
                 updateFilterSummary(ScanForegroundService.hitsFlow.value)
             }
         }
-        binding.switchOnlyResidential.setOnCheckedChangeListener { _, isChecked ->
+        headerBinding.switchOnlyResidential.setOnCheckedChangeListener { _, isChecked ->
             if (!suppressUiCallbacks) {
                 settings.setOnlyResidentialUpload(isChecked)
                 updateFilterSummary(ScanForegroundService.hitsFlow.value)
             }
         }
-        binding.switchAutoUpload.setOnCheckedChangeListener { _, isChecked ->
+        headerBinding.switchAutoUpload.setOnCheckedChangeListener { _, isChecked ->
             if (!suppressUiCallbacks) settings.setAutoUploadOnFinish(isChecked)
         }
 
-        binding.btnRefreshQueue.setOnClickListener {
+        headerBinding.btnRefreshQueue.setOnClickListener {
             lifecycleScope.launch {
                 ScanForegroundService.refreshQueueStatus(this@MainActivity)
             }
         }
 
-        binding.btnUpload.setOnClickListener {
+        headerBinding.btnUpload.setOnClickListener {
             if (!settings.hasWorkerCredentials()) {
                 showSnack(getString(R.string.toast_upload_unconfigured))
                 return@setOnClickListener
             }
-            binding.btnUpload.isEnabled = false
+            headerBinding.btnUpload.isEnabled = false
             lifecycleScope.launch {
                 val report = ScanForegroundService.uploadCurrentHits(this@MainActivity)
-                binding.btnUpload.isEnabled = true
+                headerBinding.btnUpload.isEnabled = true
                 val msg = when {
                     !report.ok -> getString(R.string.toast_upload_err, report.message)
                     report.submittedCount == 0 -> {
@@ -277,7 +283,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnCopyExport.setOnClickListener {
+        headerBinding.btnCopyExport.setOnClickListener {
             showExportOptionsDialog()
         }
     }
@@ -289,8 +295,9 @@ class MainActivity : AppCompatActivity() {
             showSnack(getString(R.string.toast_copied_count, 1))
         }
         adapter.maxTlsMs = currentEffectiveMaxTlsMs()
+        val headerAdapter = MainHeaderAdapter(headerBinding)
         binding.rvResults.layoutManager = LinearLayoutManager(this)
-        binding.rvResults.adapter = adapter
+        binding.rvResults.adapter = ConcatAdapter(headerAdapter, adapter)
         binding.rvResults.itemAnimator = null
     }
 
@@ -319,32 +326,31 @@ class MainActivity : AppCompatActivity() {
     private fun renderProgress(progress: ScanProgress) {
         val active = progress.isActive
 
-        // Primary button toggles between single accent blue Start and restrained red Stop
         if (active) {
-            binding.btnPrimaryAction.setText(R.string.action_stop)
-            binding.btnPrimaryAction.setIconResource(R.drawable.ic_stop)
-            binding.btnPrimaryAction.backgroundTintList =
+            headerBinding.btnPrimaryAction.setText(R.string.action_stop)
+            headerBinding.btnPrimaryAction.setIconResource(R.drawable.ic_stop)
+            headerBinding.btnPrimaryAction.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_danger))
         } else {
-            binding.btnPrimaryAction.setText(R.string.action_start_scan)
-            binding.btnPrimaryAction.setIconResource(R.drawable.ic_play)
-            binding.btnPrimaryAction.backgroundTintList =
+            headerBinding.btnPrimaryAction.setText(R.string.action_start_scan)
+            headerBinding.btnPrimaryAction.setIconResource(R.drawable.ic_play)
+            headerBinding.btnPrimaryAction.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_primary))
         }
 
-        binding.btnResume.visibility = if (!active && progress.hasCheckpoint) View.VISIBLE else View.GONE
-        binding.btnClear.isEnabled = !active
-        binding.chipGroupRegion.isEnabled = !active
-        for (i in 0 until binding.chipGroupRegion.childCount) {
-            binding.chipGroupRegion.getChildAt(i).isEnabled = !active
+        headerBinding.btnResume.visibility = if (!active && progress.hasCheckpoint) View.VISIBLE else View.GONE
+        headerBinding.btnClear.isEnabled = !active
+        headerBinding.chipGroupRegion.isEnabled = !active
+        for (i in 0 until headerBinding.chipGroupRegion.childCount) {
+            headerBinding.chipGroupRegion.getChildAt(i).isEnabled = !active
         }
-        binding.btnProfileGentle.isEnabled = !active
-        binding.btnProfileNormal.isEnabled = !active
+        headerBinding.btnProfileGentle.isEnabled = !active
+        headerBinding.btnProfileNormal.isEnabled = !active
 
         if (progress.phase == ScanPhase.PREPARING || progress.phase == ScanPhase.UPLOADING) {
-            binding.progressScan.isIndeterminate = true
+            headerBinding.progressScan.isIndeterminate = true
         } else {
-            binding.progressScan.isIndeterminate = false
+            headerBinding.progressScan.isIndeterminate = false
             val pct = if (progress.totalPlanned > 0) {
                 ((progress.scannedCount.toLong() * 100L) / progress.totalPlanned.toLong())
                     .toInt()
@@ -352,7 +358,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 0
             }
-            binding.progressScan.progress = pct
+            headerBinding.progressScan.progress = pct
         }
 
         val statusText = buildString {
@@ -386,26 +392,26 @@ class MainActivity : AppCompatActivity() {
                 append(" · ").append(progress.lastUploadSummary)
             }
         }
-        binding.tvStatusDetail.text = statusText
+        headerBinding.tvStatusDetail.text = statusText
 
-        binding.tvMetricScanned.text = getString(
+        headerBinding.tvMetricScanned.text = getString(
             R.string.progress_ratio_format,
             progress.scannedCount,
             progress.totalPlanned
         )
-        binding.tvMetricRate.text = getString(R.string.rate_format, progress.ratePerSec)
-        binding.tvMetricHits.text = progress.hitCount.toString()
-        binding.tvMetricResidential.text = progress.residentialCount.toString()
+        headerBinding.tvMetricRate.text = getString(R.string.rate_format, progress.ratePerSec)
+        headerBinding.tvMetricHits.text = progress.hitCount.toString()
+        headerBinding.tvMetricResidential.text = progress.residentialCount.toString()
 
         if (progress.selfPublicIp.isNotBlank()) {
-            binding.tvSelfIpInfo.visibility = View.VISIBLE
-            binding.tvSelfIpInfo.text = getString(
+            headerBinding.tvSelfIpInfo.visibility = View.VISIBLE
+            headerBinding.tvSelfIpInfo.text = getString(
                 R.string.self_ip_banner_format,
                 progress.selfPublicIp,
                 progress.selfExitBlockedCount
             )
         } else {
-            binding.tvSelfIpInfo.visibility = View.GONE
+            headerBinding.tvSelfIpInfo.visibility = View.GONE
         }
 
         updateEmptyStateMessage(ScanForegroundService.hitsFlow.value, progress)
@@ -414,7 +420,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderHits(hits: List<HitResult>) {
         adapter.maxTlsMs = currentEffectiveMaxTlsMs()
         adapter.inPoolIps = currentInPoolIps()
-        binding.tvResultsHeader.text = getString(R.string.section_results, hits.size)
+        headerBinding.tvResultsHeader.text = getString(R.string.section_results, hits.size)
         updateEmptyStateMessage(hits, ScanForegroundService.progressFlow.value)
         updateFilterSummary(hits)
         adapter.submitList(hits)
@@ -434,11 +440,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateEmptyStateMessage(hits: List<HitResult>, progress: ScanProgress) {
         if (hits.isNotEmpty()) {
-            binding.tvEmptyResults.visibility = View.GONE
+            headerBinding.tvEmptyResults.visibility = View.GONE
             return
         }
-        binding.tvEmptyResults.visibility = View.VISIBLE
-        binding.tvEmptyResults.text = when {
+        headerBinding.tvEmptyResults.visibility = View.VISIBLE
+        headerBinding.tvEmptyResults.text = when {
             progress.slowSkippedCount > 0 ->
                 getString(R.string.results_empty_slow_hint, progress.slowSkippedCount, progress.maxTlsMs)
             progress.selfExitBlockedCount > 0 ->
@@ -449,7 +455,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateFilterSummary(hits: List<HitResult>) {
         if (hits.isEmpty()) {
-            binding.tvFilterSummary.visibility = View.GONE
+            headerBinding.tvFilterSummary.visibility = View.GONE
             return
         }
         val stats = ProbeParser.filterHitsWithStats(
@@ -458,10 +464,11 @@ class MainActivity : AppCompatActivity() {
             onlyResidential = settings.isOnlyResidentialUpload(),
             maxTlsMs = currentEffectiveMaxTlsMs(),
             inPoolIps = currentInPoolIps(),
-            maxCleanRisk = settings.getMaxUploadRisk()
+            maxCleanRisk = settings.getMaxUploadRisk(),
+            alreadySorted = true
         )
-        binding.tvFilterSummary.visibility = View.VISIBLE
-        binding.tvFilterSummary.text = when {
+        headerBinding.tvFilterSummary.visibility = View.VISIBLE
+        headerBinding.tvFilterSummary.text = when {
             stats.totalSkipped > 0 && stats.ipv6EligibleCount > 0 ->
                 getString(
                     R.string.filter_summary_with_ipv6_skipped,
@@ -498,7 +505,7 @@ class MainActivity : AppCompatActivity() {
         if (::adapter.isInitialized) {
             adapter.inPoolIps = currentInPoolIps()
         }
-        binding.tvQueueStatus.text = when {
+        headerBinding.tvQueueStatus.text = when {
             !status.configured -> getString(R.string.queue_unconfigured)
             status.reachable && status.poolCount > 0 -> {
                 val last = status.lastConsumedAt.ifBlank { getString(R.string.queue_never_consumed) }
@@ -536,7 +543,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateProfileDescription(profile: ScanProfile) {
-        binding.tvProfileDesc.setText(
+        headerBinding.tvProfileDesc.setText(
             if (profile == ScanProfile.NORMAL) {
                 R.string.profile_normal_desc
             } else {
@@ -546,14 +553,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateCustomSummaryVisibility(visible: Boolean) {
-        binding.rowCustomSummary.visibility = if (visible) View.VISIBLE else View.GONE
+        headerBinding.rowCustomSummary.visibility = if (visible) View.VISIBLE else View.GONE
         if (!visible) return
         val raw = settings.getCustomRawTargets()
         if (raw.isBlank()) {
-            binding.tvCustomSummary.setText(R.string.custom_targets_empty_hint)
+            headerBinding.tvCustomSummary.setText(R.string.custom_targets_empty_hint)
         } else {
             val parsed = IpFilter.parseCustomTargets(raw)
-            binding.tvCustomSummary.text = getString(
+            headerBinding.tvCustomSummary.text = getString(
                 R.string.custom_targets_summary,
                 parsed.asns.size,
                 parsed.cidrs.size,
@@ -609,7 +616,8 @@ class MainActivity : AppCompatActivity() {
             onlyResidential = settings.isOnlyResidentialUpload(),
             maxTlsMs = maxTlsMs,
             inPoolIps = currentInPoolIps(),
-            maxCleanRisk = settings.getMaxUploadRisk()
+            maxCleanRisk = settings.getMaxUploadRisk(),
+            alreadySorted = true
         )
         val eligible = filterResult.eligible
         if (eligible.isEmpty()) {
@@ -704,5 +712,31 @@ class MainActivity : AppCompatActivity() {
         R.id.chipGlobal -> PresetCatalog.REGION_GLOBAL
         R.id.chipCustom -> PresetCatalog.REGION_CUSTOM
         else -> PresetCatalog.REGION_SG
+    }
+
+    /**
+     * Single non-recycled header item holding the persistent control cards above recycled hit rows.
+     */
+    private class MainHeaderAdapter(
+        private val headerBinding: ItemMainHeaderBinding
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        override fun getItemCount(): Int = 1
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val view = headerBinding.root
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            return object : RecyclerView.ViewHolder(view) {}.apply {
+                setIsRecyclable(false)
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            // Bound and kept live directly through headerBinding in MainActivity.
+        }
     }
 }

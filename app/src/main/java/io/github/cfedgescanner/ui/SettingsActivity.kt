@@ -36,6 +36,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var settings: SecureSettingsStore
     private lateinit var database: ScannerDatabase
     private var suppressLanguageCallback = false
+    private var suppressThemeCallback = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,6 +95,14 @@ class SettingsActivity : AppCompatActivity() {
         binding.etBearerToken.setText(settings.getBearerToken())
         binding.etProxyCheckKey.setText(settings.getProxyCheckApiKey())
 
+        suppressThemeCallback = true
+        when (settings.getThemeMode()) {
+            SecureSettingsStore.THEME_LIGHT -> binding.toggleTheme.check(R.id.btnThemeLight)
+            SecureSettingsStore.THEME_DARK -> binding.toggleTheme.check(R.id.btnThemeDark)
+            else -> binding.toggleTheme.check(R.id.btnThemeSystem)
+        }
+        suppressThemeCallback = false
+
         suppressLanguageCallback = true
         when (settings.getLanguageTag()) {
             SecureSettingsStore.LANG_EN -> binding.toggleLanguage.check(R.id.btnLangEn)
@@ -127,6 +136,17 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.btnTestWorker.setOnClickListener {
             testWorkerConnection()
+        }
+
+        binding.toggleTheme.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (suppressThemeCallback || !isChecked) return@addOnButtonCheckedListener
+            val mode = when (checkedId) {
+                R.id.btnThemeLight -> SecureSettingsStore.THEME_LIGHT
+                R.id.btnThemeDark -> SecureSettingsStore.THEME_DARK
+                else -> SecureSettingsStore.THEME_SYSTEM
+            }
+            settings.setThemeMode(mode)
+            settings.applySavedThemeMode()
         }
 
         binding.toggleLanguage.addOnButtonCheckedListener { _, checkedId, isChecked ->

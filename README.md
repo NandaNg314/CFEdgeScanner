@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.3.3)
+## Download (v1.3.4)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.3.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.4.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -59,7 +59,11 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.3.3**:
+- **What's New in v1.3.4**:
+  - **Virtualized Home List (`ConcatAdapter`)**: Replaces `NestedScrollView` + `wrap_content` `RecyclerView` with a single truly-virtualized `RecyclerView`, eliminating `onMeasure` ANR stalls when hundreds of hits are loaded.
+  - **500 ms Hit-Stream Coalescing & In-Memory Caches**: Eliminates per-hit full-table SQLite reads during high-concurrency scans, caches pool context in memory, and skips redundant UI re-sorting.
+  - **Manual Appearance Toggle (System / Light / Dark)**: Pairs native `values-night` dark styling with an in-app toggle and disables OEM force-dark re-inversion (`forceDarkAllowed=false`).
+- **v1.3.3 Highlights**:
   - **Added `PH` (Philippines), `TR` (Turkey), and `Global` Multi-Region Presets**: Curated PH/TR IDC & residential ISP ASNs plus a country-balanced round-robin `Global` scanner that prevents US/EU dominance while surfacing rare/low-price regions.
   - **Daily `hoooou` JSON Feeds (`tr.json` / `res.json` / `apac.json`) & Auto-Relaxed Far-Region TLS Cap**: Parses JSON proxy feeds natively (excluding sensitive codes like `KP`) and automatically relaxes the default `1200 ms` TLS cap to `1800 ms` for `TR`/`EU`/`GLOBAL` while honoring explicit user overrides.
 - **v1.3.2 Highlights**:

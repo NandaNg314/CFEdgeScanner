@@ -67,6 +67,12 @@ class SecureSettingsStore private constructor(context: Context) {
         }
     }
 
+    @Volatile
+    private var cachedPoolContext: Triple<Int, Set<String>, List<String>>? = null
+
+    @Volatile
+    private var cachedPoolCidrsByRegion: Map<String, List<String>>? = null
+
     fun savePoolContextCache(
         poolCount: Int,
         poolIps: Set<String>,
@@ -74,13 +80,18 @@ class SecureSettingsStore private constructor(context: Context) {
         poolCidrsByRegion: Map<String, List<String>> = emptyMap()
     ) {
         if (!BuildConfig.IS_PERSONAL_EDITION) return
+        val ipsCopy = poolIps.toSet()
+        val cidrsCopy = poolCidrs.toList()
+        val regionCopy = poolCidrsByRegion.mapValues { it.value.toList() }
+        cachedPoolContext = Triple(poolCount, ipsCopy, cidrsCopy)
+        cachedPoolCidrsByRegion = regionCopy
         runCatching {
             val payload = io.github.cfedgescanner.core.MiniJson.encode(
                 mapOf(
                     "pool_count" to poolCount,
-                    "pool_ips" to poolIps.toList(),
-                    "pool_cidrs" to poolCidrs,
-                    "pool_cidrs_by_region" to poolCidrsByRegion,
+                    "pool_ips" to ipsCopy.toList(),
+                    "pool_cidrs" to cidrsCopy,
+                    "pool_cidrs_by_region" to regionCopy,
                     "updated_at" to System.currentTimeMillis()
                 )
             )
@@ -91,39 +102,52 @@ class SecureSettingsStore private constructor(context: Context) {
     @Suppress("UNCHECKED_CAST")
     fun loadPoolContextCache(): Triple<Int, Set<String>, List<String>> {
         if (!BuildConfig.IS_PERSONAL_EDITION) return Triple(0, emptySet(), emptyList())
+        cachedPoolContext?.let { return it }
         val file = java.io.File(appContext.filesDir, POOL_CONTEXT_CACHE_FILE)
-        if (!file.isFile) return Triple(0, emptySet(), emptyList())
-        return runCatching {
-            val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
-                ?: return Triple(0, emptySet(), emptyList())
-            val count = (obj["pool_count"] as? Number)?.toInt() ?: 0
-            val ips = (obj["pool_ips"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
-            val cidrs = (obj["pool_cidrs"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
-            Triple(count, ips, cidrs)
-        }.getOrDefault(Triple(0, emptySet(), emptyList()))
+        val loaded = if (!file.isFile) {
+            Triple(0, emptySet(), emptyList())
+        } else {
+            runCatching {
+                val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
+                    ?: return@runCatching Triple(0, emptySet<String>(), emptyList<String>())
+                val count = (obj["pool_count"] as? Number)?.toInt() ?: 0
+                val ips = (obj["pool_ips"] as? List<*>)?.mapNotNull { it as? String }?.toSet().orEmpty()
+                val cidrs = (obj["pool_cidrs"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                Triple(count, ips, cidrs)
+            }.getOrDefault(Triple(0, emptySet(), emptyList()))
+        }
+        cachedPoolContext = loaded
+        return loaded
     }
 
     fun loadPoolCidrsByRegion(): Map<String, List<String>> {
         if (!BuildConfig.IS_PERSONAL_EDITION) return emptyMap()
+        cachedPoolCidrsByRegion?.let { return it }
         val file = java.io.File(appContext.filesDir, POOL_CONTEXT_CACHE_FILE)
-        if (!file.isFile) return emptyMap()
-        return runCatching {
-            val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
-                ?: return emptyMap()
-            val byRegion = obj["pool_cidrs_by_region"] as? Map<*, *> ?: return emptyMap()
-            val result = HashMap<String, List<String>>()
-            for ((k, v) in byRegion) {
-                val key = (k as? String)?.trim()?.uppercase().orEmpty()
-                if (key.isEmpty()) continue
-                val list = (v as? List<*>)
-                    ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
-                    .orEmpty()
-                if (list.isNotEmpty()) {
-                    result[key] = list
+        val loaded = if (!file.isFile) {
+            emptyMap()
+        } else {
+            runCatching {
+                val obj = io.github.cfedgescanner.core.MiniJson.parseObject(file.readText(Charsets.UTF_8))
+                    ?: return@runCatching emptyMap<String, List<String>>()
+                val byRegion = obj["pool_cidrs_by_region"] as? Map<*, *>
+                    ?: return@runCatching emptyMap<String, List<String>>()
+                val result = HashMap<String, List<String>>()
+                for ((k, v) in byRegion) {
+                    val key = (k as? String)?.trim()?.uppercase().orEmpty()
+                    if (key.isEmpty()) continue
+                    val list = (v as? List<*>)
+                        ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.contains('/') } }
+                        .orEmpty()
+                    if (list.isNotEmpty()) {
+                        result[key] = list
+                    }
                 }
-            }
-            result
-        }.getOrDefault(emptyMap())
+                result
+            }.getOrDefault(emptyMap())
+        }
+        cachedPoolCidrsByRegion = loaded
+        return loaded
     }
 
     @Suppress("DEPRECATION")
@@ -304,6 +328,20 @@ class SecureSettingsStore private constructor(context: Context) {
         prefs.edit().putString(KEY_LANGUAGE_TAG, valid).apply()
     }
 
+    fun getThemeMode(): String = prefs.getString(KEY_THEME_MODE, THEME_SYSTEM) ?: THEME_SYSTEM
+
+    fun setThemeMode(mode: String) {
+        val valid = when (mode) {
+            THEME_LIGHT, THEME_DARK -> mode
+            else -> THEME_SYSTEM
+        }
+        prefs.edit().putString(KEY_THEME_MODE, valid).apply()
+    }
+
+    fun applySavedThemeMode() {
+        applyThemeMode(getThemeMode())
+    }
+
     /**
      * Reads Worker URL from EncryptedSharedPreferences, falling back to non-secret
      * BuildConfig.DEFAULT_WORKER_URL only before the user explicitly sets or clears it.
@@ -462,6 +500,7 @@ class SecureSettingsStore private constructor(context: Context) {
         private const val BOOTSTRAP_FILE_NAME = "bootstrap_import.json"
         private const val POOL_CONTEXT_CACHE_FILE = "personal_pool_context.json"
         private const val KEY_LANGUAGE_TAG = "language_tag"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_WORKER_URL_OVERRIDDEN = "worker_url_overridden"
 
         private const val KEY_SECURE_WORKER_URL = "worker_url"
@@ -471,6 +510,19 @@ class SecureSettingsStore private constructor(context: Context) {
         const val LANG_SYSTEM = "system"
         const val LANG_EN = "en"
         const val LANG_ZH_CN = "zh-CN"
+
+        const val THEME_SYSTEM = "system"
+        const val THEME_LIGHT = "light"
+        const val THEME_DARK = "dark"
+
+        fun applyThemeMode(mode: String) {
+            val nightMode = when (mode) {
+                THEME_LIGHT -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
+                THEME_DARK -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+                else -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            }
+            androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(nightMode)
+        }
 
         fun parseImportConfigJson(jsonText: String): ImportConfigResult? =
             ProbeParser.parseImportConfigJson(jsonText)

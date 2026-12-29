@@ -203,6 +203,10 @@ class ScanForegroundService : Service() {
             val scanStartMs = AtomicLong(System.currentTimeMillis())
             val sessionScannedStart = scannedCount.get()
             val lastUiNotifyMs = AtomicLong(0L)
+            val lastHitsUiEmitMs = AtomicLong(0L)
+            val hitsDirty = AtomicBoolean(false)
+            val hitsEmitGuard = Any()
+            val liveHitsMap = ConcurrentHashMap<String, HitResult>()
             val lastCheckpointSavedAt = AtomicInteger(sessionScannedStart)
             var selfPublicIp = ""
             var feedIpsSnapshot: Set<String> = emptySet()
@@ -214,6 +218,18 @@ class ScanForegroundService : Service() {
             }
             val deepDiveBudget = if (effectiveProfile == ScanProfile.NORMAL) 4000 else 300
             val deepDiveFirstBatch = if (effectiveProfile == ScanProfile.NORMAL) 48 else 12
+
+            fun emitLiveHitsIfNeeded(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && (!hitsDirty.get() || now - lastHitsUiEmitMs.get() < 500L)) return
+                synchronized(hitsEmitGuard) {
+                    val innerNow = System.currentTimeMillis()
+                    if (!force && (!hitsDirty.get() || innerNow - lastHitsUiEmitMs.get() < 500L)) return
+                    hitsDirty.set(false)
+                    lastHitsUiEmitMs.set(innerNow)
+                    _hitsFlow.value = ProbeParser.sortHits(liveHitsMap.values.toList(), maxTlsMs = maxTlsMs)
+                }
+            }
 
             fun flushCooldownBatch() {
                 val batch = ArrayList<String>(128)
@@ -281,6 +297,7 @@ class ScanForegroundService : Service() {
 
                 if (forceNotif || now - lastUiNotifyMs.get() >= 700L) {
                     lastUiNotifyMs.set(now)
+                    emitLiveHitsIfNeeded(force = false)
                     updateNotification(
                         getString(
                             R.string.notif_progress_format,
@@ -318,6 +335,9 @@ class ScanForegroundService : Service() {
                 testedIps.addAll(cooldownIps)
 
                 if (loadedCheckpoint != null) {
+                    val initialHits = database.getAllResults(maxTlsMs)
+                    liveHitsMap.clear()
+                    for (h in initialHits) liveHitsMap[h.endpoint] = h
                     for (ep in loadedCheckpoint.remaining) {
                         if (enqueuedKeys.add(ep.key)) {
                             workQueue.add(ep)
@@ -329,7 +349,10 @@ class ScanForegroundService : Service() {
                 } else {
                     database.clearCheckpoint()
                     database.pruneStaleResultsBeforeNewScan()
-                    _hitsFlow.value = database.getAllResults(maxTlsMs)
+                    val initialHits = database.getAllResults(maxTlsMs)
+                    liveHitsMap.clear()
+                    for (h in initialHits) liveHitsMap[h.endpoint] = h
+                    _hitsFlow.value = initialHits
                     val endpoints = buildInitialWorkList(
                         config = config,
                         regionId = effectiveRegion,
@@ -521,7 +544,9 @@ class ScanForegroundService : Service() {
                                             )
 
                                             database.upsertResult(hit)
-                                            _hitsFlow.value = database.getAllResults(maxTlsMs)
+                                            liveHitsMap[hit.endpoint] = hit
+                                            hitsDirty.set(true)
+                                            emitLiveHitsIfNeeded(force = false)
 
                                             if (hit.isSelfExit) {
                                                 selfExitBlocked.incrementAndGet()
@@ -612,6 +637,7 @@ class ScanForegroundService : Service() {
                 }
 
                 flushCooldownBatch()
+                _hitsFlow.value = database.getAllResults(maxTlsMs)
 
                 when (stopReason.get()) {
                     StopReason.LOW_BATTERY -> {
@@ -648,6 +674,7 @@ class ScanForegroundService : Service() {
                 }
             } catch (_: CancellationException) {
                 flushCooldownBatch()
+                _hitsFlow.value = database.getAllResults(maxTlsMs)
                 if (isUploadPhase.get()) {
                     // Scan already completed; do not re-save stale checkpoint or overwrite COMPLETED with PAUSED_USER
                     _progressFlow.value = _progressFlow.value.copy(
@@ -674,6 +701,7 @@ class ScanForegroundService : Service() {
                 }
             } catch (t: Throwable) {
                 flushCooldownBatch()
+                _hitsFlow.value = database.getAllResults(maxTlsMs)
                 if (isUploadPhase.get()) {
                     _progressFlow.value = _progressFlow.value.copy(
                         phase = ScanPhase.COMPLETED,

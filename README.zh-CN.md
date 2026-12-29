@@ -17,11 +17,11 @@
 
 </div>
 
-## 下载（v1.3.3）
+## 下载（v1.3.4）
 
 | 文件 | 说明 |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.3.apk` | 原生安卓 App（约 2.2 MB，Android 8.0+，纯净通用默认配置） |
+| `CFEdgeScanner-oss-v1.3.4.apk` | 原生安卓 App（约 2.2 MB，Android 8.0+，纯净通用默认配置） |
 | `SHA256SUMS.txt` | 发布 APK 的 SHA-256 校验值 |
 
 前往 [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest) 下载最新版本。
@@ -59,7 +59,11 @@
 
 ## 核心特性
 
-- **v1.3.3 更新亮点**：
+- **v1.3.4 更新亮点**：
+  - **首页真虚拟化列表（`ConcatAdapter`）**：移除 `NestedScrollView` 嵌套 `wrap_content` `RecyclerView`，彻底根治命中数百条时单帧 `onMeasure` 阻塞主线程与严重掉帧卡顿。
+  - **500 ms 命中流节流与内存缓存**：扫描期间改为内存表维护 + 500 ms 合并排序推送（杜绝每命中 1 条就全表查 SQLite），并将线上池上下文驻留内存且消除主线程重复排序。
+  - **内置深浅色主题手动切换（跟随系统 / 浅色 / 深色）**：完善原生 `values-night` 夜间色板并禁用系统强制二次反色（`forceDarkAllowed=false`），支持设置页一键锁定深色模式。
+- **v1.3.3 既有特性**：
   - **新增「菲律宾 PH」「土耳其 TR」「全球多区」三大预设**：内置菲律宾与土耳其本地 IDC/家宽 ASN；「全球多区」采用按国家轮询均衡采样，防止美欧单一国家霸榜，高效覆盖小众/低价地区。
   - **接入 `hoooou` 每日 JSON 源与跨洲延迟自适应**：原生解析 `tr.json` / `res.json` / `apac.json`（严格排除 `KP` 等敏感区）；仅在保持默认 `1200 ms` 时对 `TR`/`EU`/`GLOBAL` 自动放宽至 `1800 ms`，手动修改值原样生效。
 - **v1.3.2 既有特性**：

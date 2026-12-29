@@ -756,10 +756,11 @@ object ProbeParser {
         onlyResidential: Boolean,
         maxTlsMs: Int = DEFAULT_MAX_TLS_MS,
         inPoolIps: Set<String> = emptySet(),
-        maxCleanRisk: Int = DEFAULT_MAX_UPLOAD_RISK
+        maxCleanRisk: Int = DEFAULT_MAX_UPLOAD_RISK,
+        alreadySorted: Boolean = false
     ): UploadFilterResult {
         val riskCap = normalizeMaxUploadRisk(maxCleanRisk)
-        val sorted = sortHits(hits, maxTlsMs)
+        val sorted = if (alreadySorted) hits else sortHits(hits, maxTlsMs)
         val eligible = ArrayList<HitResult>(sorted.size)
         var skippedPort80 = 0
         var skippedSelfExit = 0
