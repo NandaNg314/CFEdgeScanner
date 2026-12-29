@@ -206,7 +206,7 @@ class ScanForegroundService : Service() {
             val lastCheckpointSavedAt = AtomicInteger(sessionScannedStart)
             var selfPublicIp = ""
             var feedIpsSnapshot: Set<String> = emptySet()
-            val maxTlsMs = config.maxTlsMs
+            val maxTlsMs = ProbeParser.effectiveMaxTlsMsForRegion(config.maxTlsMs, effectiveRegion)
             val altPorts = if (effectiveProfile == ScanProfile.NORMAL) {
                 config.normalPorts.filter { it != 443 }
             } else {
@@ -484,6 +484,10 @@ class ScanForegroundService : Service() {
                                                 }
                                             }
 
+                                            if (!isSelfExit && realCountry.equals("KP", ignoreCase = true)) {
+                                                regionMismatchSkipped.incrementAndGet()
+                                                continue
+                                            }
                                             val matchesRegion = ProbeParser.isTargetRegionExitMatch(
                                                 realCountry = realCountry,
                                                 targetCountries = targetCountryCodes
@@ -754,7 +758,6 @@ class ScanForegroundService : Service() {
             val personalCidrs = LinkedHashSet<String>()
             val seedMap = ProbeParser.parsePersonalSeedCidrs(BuildConfig.PERSONAL_SEED_CIDRS)
             val regionKey = regionId.uppercase()
-            seedMap[regionKey]?.let { personalCidrs.addAll(it) }
             var regionPoolMap = settings.loadPoolCidrsByRegion()
             if (regionPoolMap.isEmpty() && settings.hasWorkerCredentials()) {
                 val fresh = ingestClient.fetchStatus(settings.getWorkerUrl(), settings.getBearerToken())
@@ -769,7 +772,28 @@ class ScanForegroundService : Service() {
                     _queueStatusFlow.value = fresh
                 }
             }
-            regionPoolMap[regionKey]?.let { personalCidrs.addAll(it) }
+            if (preset.isGlobalMix) {
+                val allBuckets = ArrayList<List<String>>()
+                seedMap.values.forEach { allBuckets.add(it.shuffled()) }
+                regionPoolMap.values.forEach { allBuckets.add(it.shuffled()) }
+                val allLive = settings.loadPoolContextCache().third
+                if (allLive.isNotEmpty()) allBuckets.add(allLive.shuffled())
+                var bIdx = 0
+                var more = true
+                while (more) {
+                    more = false
+                    for (bucket in allBuckets) {
+                        if (bIdx < bucket.size) {
+                            more = true
+                            personalCidrs.add(bucket[bIdx])
+                        }
+                    }
+                    bIdx++
+                }
+            } else {
+                seedMap[regionKey]?.let { personalCidrs.addAll(it) }
+                regionPoolMap[regionKey]?.let { personalCidrs.addAll(it) }
+            }
             val personalTarget = (maxIps * 45) / 100
             if (personalCidrs.isNotEmpty() && personalTarget > 0) {
                 val personalIps = SubnetSampler.sampleAcross24(
@@ -787,9 +811,13 @@ class ScanForegroundService : Service() {
         // Slot 1: Curated active public feeds
         onStatus(getString(R.string.status_fetching_feeds))
         val feedCandidates = feedClient.getCandidatesForRegion(preset.countryCodes, allowCfOfficial = allowCf)
-        val regionalFeeds = feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
-        val anyFeeds = feedCandidates.filter { it.cc == "ANY" }.shuffled()
-        val effectiveFeeds = if (regionalFeeds.size >= 40) {
+        val regionalFeeds = if (preset.isGlobalMix) {
+            PublicFeedClient.interleaveByCountry(feedCandidates.shuffled())
+        } else {
+            feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
+        }
+        val anyFeeds = if (preset.isGlobalMix) emptyList() else feedCandidates.filter { it.cc == "ANY" }.shuffled()
+        val effectiveFeeds = if (preset.isGlobalMix || regionalFeeds.size >= 40) {
             regionalFeeds
         } else {
             regionalFeeds + anyFeeds.take(40 - regionalFeeds.size)
@@ -812,10 +840,13 @@ class ScanForegroundService : Service() {
 
         // Slot 2: Active /24 neighbor expansion from regional feed hits + curated seed /24s
         val neighborCidrs = LinkedHashSet<String>()
-        for (fc in regionalFeeds) {
+        val neighborFeedLimit = if (preset.isGlobalMix) 180 else Int.MAX_VALUE
+        for (fc in effectiveFeeds) {
+            if (preset.isGlobalMix && fc.cc == "ANY") continue
             val parts = fc.ip.split('.')
             if (parts.size == 4) {
                 neighborCidrs.add("${parts[0]}.${parts[1]}.${parts[2]}.0/24")
+                if (neighborCidrs.size >= neighborFeedLimit) break
             }
         }
         neighborCidrs.addAll(preset.seedCidrs)
@@ -855,7 +886,7 @@ class ScanForegroundService : Service() {
         }
 
         // Slot 4: Residential ISP ASNs exploration (~10%)
-        val resAsns = preset.residentialAsns.shuffled().take(2)
+        val resAsns = preset.residentialAsns.shuffled().take(if (preset.isGlobalMix) 3 else 2)
         val resTarget = (maxIps * 10) / 100
         if (resAsns.isNotEmpty() && resTarget > 0) {
             val resCidrs = asnClient.getPrefixesForAsns(resAsns) { done, total, asn ->
@@ -1151,7 +1182,10 @@ class ScanForegroundService : Service() {
         suspend fun loadPersistedState(context: Context) = kotlinx.coroutines.withContext(Dispatchers.IO) {
             val db = ScannerDatabase.getInstance(context)
             val settings = SecureSettingsStore.getInstance(context)
-            val maxTlsMs = settings.getMaxTlsMs()
+            val maxTlsMs = ProbeParser.effectiveMaxTlsMsForRegion(
+                settings.getMaxTlsMs(),
+                settings.getSelectedRegionId()
+            )
             db.pruneExpiredScannedIps()
             val hits = db.getAllResults(maxTlsMs)
             _hitsFlow.value = hits
@@ -1192,7 +1226,10 @@ class ScanForegroundService : Service() {
 
         suspend fun resortPersistedHits(context: Context) = kotlinx.coroutines.withContext(Dispatchers.IO) {
             val settings = SecureSettingsStore.getInstance(context)
-            val maxTlsMs = settings.getMaxTlsMs()
+            val maxTlsMs = ProbeParser.effectiveMaxTlsMsForRegion(
+                settings.getMaxTlsMs(),
+                settings.getSelectedRegionId()
+            )
             val sorted = ProbeParser.sortHits(_hitsFlow.value, maxTlsMs = maxTlsMs)
             _hitsFlow.value = sorted
             _progressFlow.value = _progressFlow.value.copy(maxTlsMs = maxTlsMs)
@@ -1247,7 +1284,10 @@ class ScanForegroundService : Service() {
             kotlinx.coroutines.withContext(Dispatchers.IO) {
                 val db = ScannerDatabase.getInstance(context)
                 val settings = SecureSettingsStore.getInstance(context)
-                val maxTlsMs = settings.getMaxTlsMs()
+                val maxTlsMs = ProbeParser.effectiveMaxTlsMsForRegion(
+                    settings.getMaxTlsMs(),
+                    settings.getSelectedRegionId()
+                )
                 val hits = db.getAllResults(maxTlsMs)
                 val inPoolIps = if (BuildConfig.IS_PERSONAL_EDITION) {
                     settings.loadPoolContextCache().second

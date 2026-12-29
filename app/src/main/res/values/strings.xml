@@ -15,7 +15,10 @@
     <string name="region_us">US</string>
     <string name="region_kr">KR</string>
     <string name="region_tw">TW</string>
+    <string name="region_ph">PH</string>
+    <string name="region_tr">TR</string>
     <string name="region_eu">EU</string>
+    <string name="region_global">Global</string>
     <string name="region_custom">Custom</string>
     <string name="custom_targets_summary">Custom targets: %1$d ASN, %2$d CIDR, %3$d IP</string>
     <string name="custom_targets_empty_hint">Tap Custom to paste ASN / CIDR / IP or import file</string>

@@ -13,7 +13,8 @@ data class RegionPreset(
     val residentialAsns: List<Int>,
     val countryCodes: Set<String> = emptySet(),
     val seedCidrs: List<String> = emptyList(),
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val isGlobalMix: Boolean = false
 ) {
     val asns: List<Int>
         get() = (idcAsns + residentialAsns).distinct()
@@ -26,7 +27,10 @@ object PresetCatalog {
     const val REGION_US = "US"
     const val REGION_KR = "KR"
     const val REGION_TW = "TW"
+    const val REGION_PH = "PH"
+    const val REGION_TR = "TR"
     const val REGION_EU = "EU"
+    const val REGION_GLOBAL = "GLOBAL"
     const val REGION_CUSTOM = "CUSTOM"
 
     val DEFAULT_NORMAL_PORTS: List<Int> = listOf(443, 8443, 2053, 2083)
@@ -82,6 +86,22 @@ object PresetCatalog {
             seedCidrs = listOf("165.154.194.0/24")
         ),
         RegionPreset(
+            id = REGION_PH,
+            code = "PH",
+            idcAsns = listOf(50118, 10139, 136443, 55820, 132199, 63949),
+            residentialAsns = listOf(9299, 4775, 17639, 23944),
+            countryCodes = setOf("PH"),
+            seedCidrs = listOf("64.81.73.0/24")
+        ),
+        RegionPreset(
+            id = REGION_TR,
+            code = "TR",
+            idcAsns = listOf(8685, 42926, 43260, 51559, 197328, 201094),
+            residentialAsns = listOf(34984, 9121, 15924, 12735, 16135),
+            countryCodes = setOf("TR"),
+            seedCidrs = listOf("213.155.119.0/24", "84.51.54.0/24", "178.157.15.0/24")
+        ),
+        RegionPreset(
             id = REGION_EU,
             code = "EU",
             idcAsns = listOf(205548, 149440, 61112, 51167, 24940, 16276),
@@ -90,6 +110,15 @@ object PresetCatalog {
                 "DE", "NL", "GB", "FR", "CH", "AT", "SE", "FI", "NO", "DK",
                 "PL", "IT", "ES", "IE", "BE", "CZ", "RO", "LV", "LT", "EE"
             )
+        ),
+        RegionPreset(
+            id = REGION_GLOBAL,
+            code = "GLOBAL",
+            idcAsns = listOf(50118, 8685, 42926, 205548, 61112, 212336, 38136, 135598, 54801, 51167),
+            residentialAsns = listOf(4760, 2527, 3462, 9318, 34984, 9299, 7552, 28573, 1221, 6327),
+            countryCodes = emptySet(),
+            seedCidrs = listOf("64.81.73.0/24", "213.155.119.0/24", "84.51.54.0/24"),
+            isGlobalMix = true
         ),
         RegionPreset(
             id = REGION_CUSTOM,

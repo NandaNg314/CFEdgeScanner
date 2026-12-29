@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.3.2)
+## Download (v1.3.3)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.2.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.3.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -32,7 +32,7 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 +-----------------------------------------------------------------------+
 |  Android Client (CFEdgeScanner — oss / personal flavors)              |
 |                                                                       |
-|  1. Preset Regions (SG/HK/JP/US/KR/TW/EU) or Custom ASN/CIDR/IP/CSV   |
+|  1. Preset Regions (SG/HK/JP/US/KR/TW/PH/TR/EU/Global) or Custom      |
 |  2. RIPEstat (primary) + HackerTarget (fallback, 7d SQLite cache)     |
 |  3. IpFilter (excludes non-public, 15 CF CIDRs, 25 public DNS IPs)    |
 |  4. Cross-/24 Shuffled Sampler + 30d SQLite Cooldown + Checkpoints    |
@@ -59,7 +59,10 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.3.2**:
+- **What's New in v1.3.3**:
+  - **Added `PH` (Philippines), `TR` (Turkey), and `Global` Multi-Region Presets**: Curated PH/TR IDC & residential ISP ASNs plus a country-balanced round-robin `Global` scanner that prevents US/EU dominance while surfacing rare/low-price regions.
+  - **Daily `hoooou` JSON Feeds (`tr.json` / `res.json` / `apac.json`) & Auto-Relaxed Far-Region TLS Cap**: Parses JSON proxy feeds natively (excluding sensitive codes like `KP`) and automatically relaxes the default `1200 ms` TLS cap to `1800 ms` for `TR`/`EU`/`GLOBAL` while honoring explicit user overrides.
+- **v1.3.2 Highlights**:
   - **Stricter Clean Upload Threshold (`R≤30` Default, Configurable)**: Tightened default clean upload cap from `R≤60` to `R≤30` (green clean tier only), customizable (`0–100`) in Settings or via JSON import (`maxUploadRisk`).
   - **Strict Target-Region Exit Filter & Safe Deep-Dive**: Enabled by default (`strictRegionMatch`), drops cross-country exit hits (e.g., `MY`/`US` routed via `colo=SIN`) before saving, early-stop counting, or `/24` deep-dive expansion; removes cross-country `AS149440` from the `SG` preset.
   - **Auto-Prune Stale Hits on New Scan**: Starting a fresh scan automatically clears previously synced, self-exit, and CF-blocked rows while preserving valid unuploaded hits.

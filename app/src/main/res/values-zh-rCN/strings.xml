@@ -15,7 +15,10 @@
     <string name="region_us">美国 US</string>
     <string name="region_kr">韩国 KR</string>
     <string name="region_tw">台湾 TW</string>
+    <string name="region_ph">菲律宾 PH</string>
+    <string name="region_tr">土耳其 TR</string>
     <string name="region_eu">欧洲 EU</string>
+    <string name="region_global">全球多区</string>
     <string name="region_custom">导入自定义</string>
     <string name="custom_targets_summary">已导入：%1$d 个 ASN · %2$d 个 CIDR · %3$d 个 IP</string>
     <string name="custom_targets_empty_hint">点击“导入自定义”粘贴 ASN / CIDR / IP 或选择文件</string>

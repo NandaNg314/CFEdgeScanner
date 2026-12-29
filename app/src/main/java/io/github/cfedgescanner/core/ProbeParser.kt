@@ -91,6 +91,7 @@ data class UploadFilterResult(
 object ProbeParser {
 
     const val DEFAULT_MAX_TLS_MS = ScanConfig.DEFAULT_MAX_TLS_MS
+    const val DEFAULT_FAR_REGION_MAX_TLS_MS = 1800
     const val MIN_MAX_TLS_MS = 200
     const val MAX_MAX_TLS_MS = 5000
 
@@ -102,7 +103,7 @@ object ProbeParser {
     private val COLO_REGEX = Regex("^[A-Z]{3}$")
     private val CF_RAY_COLO_REGEX = Regex("-([A-Za-z]{3})$")
     private val ISO_COUNTRY_REGEX = Regex("^[A-Za-z]{2}$")
-    private val RESERVED_COUNTRY_CODES = setOf("XX", "ZZ", "T1", "A1", "A2", "O1")
+    private val RESERVED_COUNTRY_CODES = setOf("XX", "ZZ", "T1", "A1", "A2", "O1", "KP")
     private val IPV6_CHARS_REGEX = Regex("^[0-9a-fA-F:.]+$")
     private val KNOWN_RES_ISPS = listOf(
         "optage", "sony", "ntt", "kddi", "softbank", "hkt", "hkbn",
@@ -331,6 +332,21 @@ object ProbeParser {
     fun normalizeMaxTlsMs(raw: Int?): Int {
         if (raw == null) return DEFAULT_MAX_TLS_MS
         return raw.coerceIn(MIN_MAX_TLS_MS, MAX_MAX_TLS_MS)
+    }
+
+    /**
+     * Automatically relaxes the default 1200ms TLS cap to 1800ms for far intercontinental
+     * presets (TR / EU / GLOBAL) so legitimate remote residential exits are not dropped.
+     * Explicit user overrides are always respected verbatim.
+     */
+    fun effectiveMaxTlsMsForRegion(configuredMaxTlsMs: Int, regionId: String): Int {
+        val norm = normalizeMaxTlsMs(configuredMaxTlsMs)
+        val upper = regionId.trim().uppercase()
+        return if (norm == DEFAULT_MAX_TLS_MS && (upper == "TR" || upper == "EU" || upper == "GLOBAL")) {
+            DEFAULT_FAR_REGION_MAX_TLS_MS
+        } else {
+            norm
+        }
     }
 
     /**

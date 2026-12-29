@@ -3,8 +3,10 @@ package io.github.cfedgescanner
 import io.github.cfedgescanner.core.MiniJson
 import io.github.cfedgescanner.core.ProbeParser
 import io.github.cfedgescanner.model.HitResult
+import io.github.cfedgescanner.model.PresetCatalog
 import io.github.cfedgescanner.net.AsnPrefixClient
 import io.github.cfedgescanner.net.EdgeProbeEngine
+import io.github.cfedgescanner.net.FeedCandidate
 import io.github.cfedgescanner.net.IngestClient
 import io.github.cfedgescanner.net.PublicFeedClient
 import kotlinx.coroutines.runBlocking
@@ -532,6 +534,40 @@ class ProbeParserTest {
         assertNotNull(imp)
         assertEquals(20, imp!!.maxUploadRisk)
         assertEquals(true, imp.strictRegionMatch)
+    }
+
+    @Test
+    fun parsesHoooouJsonFeedsAndInterleavesGlobalCountriesAndRelaxesFarTls() {
+        val trJson = """{"country":"TR","results":[{"proxyip":"201.50.115.20"},{"proxyip":"178.157.15.73:8443"},{"proxyip":"1.2.3.4:80"}]}"""
+        val trParsed = PublicFeedClient.parseFeedLines(trJson, defaultCc = "TR")
+        assertEquals(2, trParsed.size)
+        assertEquals("201.50.115.20:443:TR", "${trParsed[0].ip}:${trParsed[0].port}:${trParsed[0].cc}")
+        assertEquals("178.157.15.73:8443:TR", "${trParsed[1].ip}:${trParsed[1].port}:${trParsed[1].cc}")
+
+        val resJson = """{"results":[{"proxyip":"123.51.23.113","country":"AU"},{"proxyip":"175.45.177.1","country":"KP"}]}"""
+        val resParsed = PublicFeedClient.parseFeedLines(resJson)
+        assertEquals(1, resParsed.size)
+        assertEquals("AU", resParsed[0].cc)
+
+        val skewed = (1..20).map { FeedCandidate("23.1.1.$it", 443, "US") } +
+            listOf(
+                FeedCandidate("64.81.73.1", 443, "PH"),
+                FeedCandidate("213.155.119.1", 443, "TR"),
+                FeedCandidate("219.76.13.1", 443, "HK"),
+                FeedCandidate("175.45.177.1", 443, "KP")
+            )
+        val interleaved = PublicFeedClient.interleaveByCountry(skewed)
+        assertEquals(listOf("HK", "PH", "TR", "US"), interleaved.take(4).map { it.cc })
+        assertTrue(interleaved.none { it.cc == "KP" })
+
+        assertTrue(PresetCatalog.findById(PresetCatalog.REGION_PH).countryCodes.contains("PH"))
+        assertTrue(PresetCatalog.findById(PresetCatalog.REGION_TR).countryCodes.contains("TR"))
+        assertTrue(PresetCatalog.findById(PresetCatalog.REGION_GLOBAL).isGlobalMix)
+        assertEquals(1800, ProbeParser.effectiveMaxTlsMsForRegion(1200, "TR"))
+        assertEquals(1800, ProbeParser.effectiveMaxTlsMsForRegion(1200, "EU"))
+        assertEquals(1800, ProbeParser.effectiveMaxTlsMsForRegion(1200, "GLOBAL"))
+        assertEquals(1200, ProbeParser.effectiveMaxTlsMsForRegion(1200, "SG"))
+        assertEquals(900, ProbeParser.effectiveMaxTlsMsForRegion(900, "TR"))
     }
 
     private fun makeHit(

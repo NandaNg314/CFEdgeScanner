@@ -828,7 +828,7 @@ const EU_ISO_SET = new Set([
   "LU", "PT", "GR", "HU", "BG", "SK", "SI", "HR", "IS",
 ]);
 
-const REGION_BUCKET_KEYS = ["SG", "HK", "JP", "US", "KR", "TW", "EU"];
+const REGION_BUCKET_KEYS = ["SG", "HK", "JP", "US", "KR", "TW", "PH", "TR", "EU"];
 const MAX_REGION_CIDRS = 120;
 
 const CN_NAME_TO_ISO = [
@@ -838,6 +838,8 @@ const CN_NAME_TO_ISO = [
   ["美国", "US"],
   ["韩国", "KR"],
   ["台湾", "TW"],
+  ["菲律宾", "PH"],
+  ["土耳其", "TR"],
   ["德国", "DE"],
   ["荷兰", "NL"],
   ["英国", "GB"],
@@ -874,6 +876,12 @@ const IATA_COLO_TO_REGION = {
   ICN: "KR",
   TPE: "TW",
   KHH: "TW",
+  MNL: "PH",
+  CEB: "PH",
+  CRK: "PH",
+  IST: "TR",
+  ADB: "TR",
+  ESB: "TR",
   FRA: "EU",
   AMS: "EU",
   LHR: "EU",
@@ -907,7 +915,11 @@ function mapIsoToRegion(iso) {
   let upper = iso.toUpperCase();
   if (upper === "UK") upper = "GB";
   if (upper === "EU") return "EU";
-  if (upper === "SG" || upper === "HK" || upper === "JP" || upper === "US" || upper === "KR" || upper === "TW") {
+  if (
+    upper === "SG" || upper === "HK" || upper === "JP" ||
+    upper === "US" || upper === "KR" || upper === "TW" ||
+    upper === "PH" || upper === "TR"
+  ) {
     return upper;
   }
   if (EU_ISO_SET.has(upper)) return "EU";

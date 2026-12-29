@@ -82,7 +82,7 @@ class PublicFeedClient(context: Context) {
         val sources = ArrayList<FeedSource>()
         // Per-country compact lists from wanwushequ/ProxyIP
         val perCountryCodes = countryCodes.filter { it in SUPPORTED_COUNTRY_FILES }.ifEmpty {
-            listOf("SG", "HK", "JP", "US")
+            SUPPORTED_COUNTRY_FILES.toList()
         }
         for (cc in perCountryCodes) {
             sources.add(
@@ -205,7 +205,7 @@ class PublicFeedClient(context: Context) {
     }
 
     companion object {
-        private const val CACHE_FILE_NAME = "public_feeds_cache.json"
+        private const val CACHE_FILE_NAME = "public_feeds_cache_v2.json"
         private const val CACHE_TTL_MS = 12L * 3600L * 1000L
         private const val CONNECT_TIMEOUT_MS = 5000
         private const val READ_TIMEOUT_MS = 5000
@@ -259,27 +259,72 @@ class PublicFeedClient(context: Context) {
                     "https://cdn.jsdelivr.net/gh/YiMing918/ym-cfip@main/data/relay.txt",
                     "https://raw.githubusercontent.com/YiMing918/ym-cfip/main/data/relay.txt"
                 )
+            ),
+            FeedSource(
+                urls = listOf(
+                    "https://cdn.jsdelivr.net/gh/hoooou/edgetunnel-proxyip@main/proxyip/tr.json",
+                    "https://raw.githubusercontent.com/hoooou/edgetunnel-proxyip/main/proxyip/tr.json"
+                ),
+                defaultCc = "TR"
+            ),
+            FeedSource(
+                urls = listOf(
+                    "https://cdn.jsdelivr.net/gh/hoooou/edgetunnel-proxyip@main/proxyip/res.json",
+                    "https://raw.githubusercontent.com/hoooou/edgetunnel-proxyip/main/proxyip/res.json"
+                )
+            ),
+            FeedSource(
+                urls = listOf(
+                    "https://cdn.jsdelivr.net/gh/hoooou/edgetunnel-proxyip@main/proxyip/apac.json",
+                    "https://raw.githubusercontent.com/hoooou/edgetunnel-proxyip/main/proxyip/apac.json"
+                )
             )
+        )
+
+        private val PRIORITY_GLOBAL_CCS = listOf(
+            "HK", "JP", "SG", "TW", "KR", "PH", "TR", "VN", "TH", "MY",
+            "ID", "IN", "AU", "NZ", "CA", "BR", "AR", "CL", "MX", "ZA", "AE"
         )
 
         private val IP_PORT_RE = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?")
         private val CC_COLON_RE = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}:\\d{1,5}:([A-Za-z]{2})\\b")
         private val CC_HASH_PREFIX_RE = Regex("#([A-Za-z]{2})(?:\\d|\\s|\\[|\\||[^A-Za-z]|$)")
         private val CC_PIPE_RE = Regex("\\|\\s*[^|]*?\\b([A-Z]{2})\\s*(?:\\||$)")
-        private val RESERVED_CC = setOf("CM", "CF", "XX", "ZZ", "T1", "A1", "A2", "O1")
+        private val RESERVED_CC = setOf("CM", "CF", "XX", "ZZ", "T1", "A1", "A2", "O1", "KP")
 
         /**
-         * Pure parser supporting multiple community ProxyIP text formats:
-         * - `1.2.3.4`
-         * - `1.2.3.4:443`
-         * - `1.2.3.4:443:JP`
-         * - `1.2.3.4#HK香港`
-         * - `1.2.3.4:443#SG1 [tag]`
-         * - `1.2.3.4:443#remark | 法国 FR | 1.2.3.4:443`
+         * Pure parser supporting multiple community ProxyIP text formats and hoooou JSON feeds:
+         * - `1.2.3.4` / `1.2.3.4:443` / `1.2.3.4:443:JP` / `1.2.3.4#HK香港`
+         * - `{"country":"TR","results":[{"proxyip":"201.50.115.20"},...]}`
          */
         fun parseFeedLines(text: String, defaultCc: String = ""): List<FeedCandidate> {
             val out = ArrayList<FeedCandidate>()
             val fallbackCc = defaultCc.trim().uppercase().ifEmpty { "ANY" }
+            val trimmed = text.trimStart()
+            if (trimmed.startsWith("{")) {
+                val root = MiniJson.parseObject(trimmed) ?: return out
+                val rawTopCc = root.stringOrNull("country")?.trim()?.uppercase().orEmpty()
+                if (rawTopCc == "KP") return out
+                val topCc = rawTopCc.takeIf { it.length == 2 && it !in RESERVED_CC } ?: fallbackCc
+                val results = root["results"] as? List<*> ?: return out
+                for (item in results) {
+                    val row = item as? Map<*, *> ?: continue
+                    val rawEp = (row["proxyip"] as? String)?.trim().orEmpty()
+                    if (rawEp.isEmpty()) continue
+                    val m = IP_PORT_RE.find(rawEp) ?: continue
+                    val ip = m.groupValues[1]
+                    if (!IpFilter.isValidIpv4(ip)) continue
+                    val port = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 443
+                    if (port !in 1..65535 || port == 80) continue
+                    val rawItemCc = (row["country"] as? String)?.trim()?.uppercase().orEmpty()
+                    if (rawItemCc == "KP") continue
+                    val itemCc = rawItemCc.takeIf { it.length == 2 && it !in RESERVED_CC } ?: topCc
+                    if (itemCc == "KP") continue
+                    out.add(FeedCandidate(ip = ip, port = port, cc = itemCc))
+                }
+                return out
+            }
+
             for (raw in text.lineSequence()) {
                 val line = raw.trim()
                 if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
@@ -290,8 +335,59 @@ class PublicFeedClient(context: Context) {
                 if (port !in 1..65535 || port == 80) continue
 
                 val cc = extractCountryCode(line, fallbackCc)
+                if (cc == "KP" || isExplicitKpLine(line)) continue
                 out.add(FeedCandidate(ip = ip, port = port, cc = cc))
             }
+            return out
+        }
+
+        private fun isExplicitKpLine(line: String): Boolean {
+            CC_COLON_RE.find(line)?.let { if (it.groupValues[1].equals("KP", ignoreCase = true)) return true }
+            CC_PIPE_RE.find(line)?.let { if (it.groupValues[1].equals("KP", ignoreCase = true)) return true }
+            CC_HASH_PREFIX_RE.find(line)?.let { if (it.groupValues[1].equals("KP", ignoreCase = true)) return true }
+            return false
+        }
+
+        /**
+         * Interleaves candidates round-robin by country so rare/low-price countries
+         * appear alongside major regions instead of being drowned out by US/EU volume.
+         */
+        fun interleaveByCountry(candidates: List<FeedCandidate>): List<FeedCandidate> {
+            val byCc = LinkedHashMap<String, MutableList<FeedCandidate>>()
+            val anyList = ArrayList<FeedCandidate>()
+            for (c in candidates) {
+                val cc = c.cc.uppercase()
+                if (cc == "KP") continue
+                if (cc == "ANY" || cc.length != 2) {
+                    anyList.add(c)
+                } else {
+                    byCc.getOrPut(cc) { ArrayList() }.add(c)
+                }
+            }
+
+            val orderedCcs = ArrayList<String>(byCc.size)
+            for (p in PRIORITY_GLOBAL_CCS) {
+                if (byCc.containsKey(p)) orderedCcs.add(p)
+            }
+            for (k in byCc.keys) {
+                if (k !in PRIORITY_GLOBAL_CCS) orderedCcs.add(k)
+            }
+
+            val out = ArrayList<FeedCandidate>(candidates.size)
+            var idx = 0
+            var progressed = true
+            while (progressed) {
+                progressed = false
+                for (cc in orderedCcs) {
+                    val bucket = byCc[cc] ?: continue
+                    if (idx < bucket.size) {
+                        progressed = true
+                        out.add(bucket[idx])
+                    }
+                }
+                idx++
+            }
+            out.addAll(anyList.take(60))
             return out
         }
 

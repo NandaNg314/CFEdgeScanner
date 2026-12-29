@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
         binding.switchAutoUpload.isChecked = settings.isAutoUploadOnFinish()
         suppressUiCallbacks = false
-        val maxTlsMs = settings.getMaxTlsMs()
+        val maxTlsMs = currentEffectiveMaxTlsMs()
         if (::adapter.isInitialized) {
             adapter.maxTlsMs = maxTlsMs
         }
@@ -171,6 +171,11 @@ class MainActivity : AppCompatActivity() {
             val chipId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
             val regionId = chipIdToRegionId(chipId)
             settings.setSelectedRegionId(regionId)
+            val effMaxTls = currentEffectiveMaxTlsMs()
+            if (::adapter.isInitialized) {
+                adapter.maxTlsMs = effMaxTls
+            }
+            updateFilterSummary(ScanForegroundService.hitsFlow.value)
             val isCustom = (regionId == PresetCatalog.REGION_CUSTOM)
             updateCustomSummaryVisibility(isCustom)
             if (isCustom && settings.getCustomRawTargets().isBlank()) {
@@ -283,7 +288,7 @@ class MainActivity : AppCompatActivity() {
             copyToClipboard(line)
             showSnack(getString(R.string.toast_copied_count, 1))
         }
-        adapter.maxTlsMs = settings.getMaxTlsMs()
+        adapter.maxTlsMs = currentEffectiveMaxTlsMs()
         binding.rvResults.layoutManager = LinearLayoutManager(this)
         binding.rvResults.adapter = adapter
         binding.rvResults.itemAnimator = null
@@ -407,13 +412,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHits(hits: List<HitResult>) {
-        adapter.maxTlsMs = settings.getMaxTlsMs()
+        adapter.maxTlsMs = currentEffectiveMaxTlsMs()
         adapter.inPoolIps = currentInPoolIps()
         binding.tvResultsHeader.text = getString(R.string.section_results, hits.size)
         updateEmptyStateMessage(hits, ScanForegroundService.progressFlow.value)
         updateFilterSummary(hits)
         adapter.submitList(hits)
     }
+
+    private fun currentEffectiveMaxTlsMs(): Int =
+        ProbeParser.effectiveMaxTlsMsForRegion(
+            settings.getMaxTlsMs(),
+            settings.getSelectedRegionId()
+        )
 
     private fun currentInPoolIps(): Set<String> {
         if (!BuildConfig.IS_PERSONAL_EDITION) return emptySet()
@@ -445,7 +456,7 @@ class MainActivity : AppCompatActivity() {
             hits = hits,
             onlyClean = settings.isOnlyCleanUpload(),
             onlyResidential = settings.isOnlyResidentialUpload(),
-            maxTlsMs = settings.getMaxTlsMs(),
+            maxTlsMs = currentEffectiveMaxTlsMs(),
             inPoolIps = currentInPoolIps(),
             maxCleanRisk = settings.getMaxUploadRisk()
         )
@@ -591,7 +602,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showExportOptionsDialog() {
-        val maxTlsMs = settings.getMaxTlsMs()
+        val maxTlsMs = currentEffectiveMaxTlsMs()
         val filterResult = ProbeParser.filterHitsWithStats(
             hits = ScanForegroundService.hitsFlow.value,
             onlyClean = settings.isOnlyCleanUpload(),
@@ -672,7 +683,10 @@ class MainActivity : AppCompatActivity() {
         PresetCatalog.REGION_US -> R.id.chipUs
         PresetCatalog.REGION_KR -> R.id.chipKr
         PresetCatalog.REGION_TW -> R.id.chipTw
+        PresetCatalog.REGION_PH -> R.id.chipPh
+        PresetCatalog.REGION_TR -> R.id.chipTr
         PresetCatalog.REGION_EU -> R.id.chipEu
+        PresetCatalog.REGION_GLOBAL -> R.id.chipGlobal
         PresetCatalog.REGION_CUSTOM -> R.id.chipCustom
         else -> R.id.chipSg
     }
@@ -684,7 +698,10 @@ class MainActivity : AppCompatActivity() {
         R.id.chipUs -> PresetCatalog.REGION_US
         R.id.chipKr -> PresetCatalog.REGION_KR
         R.id.chipTw -> PresetCatalog.REGION_TW
+        R.id.chipPh -> PresetCatalog.REGION_PH
+        R.id.chipTr -> PresetCatalog.REGION_TR
         R.id.chipEu -> PresetCatalog.REGION_EU
+        R.id.chipGlobal -> PresetCatalog.REGION_GLOBAL
         R.id.chipCustom -> PresetCatalog.REGION_CUSTOM
         else -> PresetCatalog.REGION_SG
     }
