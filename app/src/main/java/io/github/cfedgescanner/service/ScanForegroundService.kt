@@ -196,7 +196,9 @@ class ScanForegroundService : Service() {
             val slowSkipped = AtomicInteger(0)
             val regionMismatchSkipped = AtomicInteger(0)
             val unknownRiskCount = AtomicInteger(0)
-            val targetCountryCodes = PresetCatalog.findById(effectiveRegion).countryCodes
+            val effectivePreset = PresetCatalog.resolveCompositePreset(effectiveRegion)
+            val effectiveRegionLabel = PresetCatalog.formatRegionLabel(effectiveRegion)
+            val targetCountryCodes = effectivePreset.countryCodes
                 .map { it.uppercase() }.toSet()
             val hitTargetReached = AtomicBoolean(false)
             val isUploadPhase = AtomicBoolean(false)
@@ -382,7 +384,7 @@ class ScanForegroundService : Service() {
                 feedIpsSnapshot = feedClient.getCachedFeedIpsSet()
                 publishProgress(
                     ScanPhase.SCANNING,
-                    getString(R.string.status_scanning_region, effectiveRegion),
+                    getString(R.string.status_scanning_region, effectiveRegionLabel),
                     forceNotif = true
                 )
 
@@ -575,8 +577,9 @@ class ScanForegroundService : Service() {
                                                 // Smart hot-/24 deep-dive at front of deque (independent budget!):
                                                 // - 1st hit in /24 -> +12 (Gentle) or +48 (Normal) random neighbors
                                                 // - 2nd distinct hit IP in /24 (Normal) -> sweep remaining full /24!
-                                                // Never deep-dive cross-country /24 subnets outside the selected region.
-                                                if (!hit.isCfOfficial && matchesRegion && deepDiveAddedCount.get() < deepDiveBudget) {
+                                                // Never deep-dive cross-country /24 subnets when strictRegionMatch is enabled.
+                                                val allowDeepDive = matchesRegion || !config.strictRegionMatch
+                                                if (!hit.isCfOfficial && allowDeepDive && deepDiveAddedCount.get() < deepDiveBudget) {
                                                     val ipLong = IpFilter.parseIpv4ToLong(ep.ip)
                                                     if (ipLong != null) {
                                                         val subnet24 = ipLong ushr 8
@@ -628,7 +631,7 @@ class ScanForegroundService : Service() {
                                 }
                                 publishProgress(
                                     ScanPhase.SCANNING,
-                                    getString(R.string.status_scanning_region, effectiveRegion),
+                                    getString(R.string.status_scanning_region, effectiveRegionLabel),
                                     forceNotif = false
                                 )
                             }
@@ -738,7 +741,8 @@ class ScanForegroundService : Service() {
         val maxIps = profile.maxIps
         val allowCf = config.includeCfOfficial
 
-        if (regionId == PresetCatalog.REGION_CUSTOM) {
+        val selectedIds = PresetCatalog.parseSelectedRegionIds(regionId)
+        if (selectedIds.size == 1 && selectedIds[0] == PresetCatalog.REGION_CUSTOM) {
             val parsed = IpFilter.parseCustomTargets(config.customRawTargets, allowCfOfficial = allowCf)
             val directEndpoints = parsed.endpoints.filter { it.ip !in cooldownIps }
             val allCidrs = LinkedHashSet<String>(parsed.cidrs)
@@ -778,14 +782,15 @@ class ScanForegroundService : Service() {
             return merged.values.take(if (profile == ScanProfile.GENTLE) maxIps else maxIps * ports.size)
         }
 
-        val preset = PresetCatalog.findById(regionId)
+        val preset = PresetCatalog.resolveCompositePreset(regionId)
+        val isMultiRegion = selectedIds.size > 1
         val slots = ArrayList<List<CandidateEndpoint>>()
 
         // Slot 0 (Personal Edition only): curated private gold /24 seeds + region-isolated live pool /24s
         if (BuildConfig.IS_PERSONAL_EDITION) {
             val personalCidrs = LinkedHashSet<String>()
             val seedMap = ProbeParser.parsePersonalSeedCidrs(BuildConfig.PERSONAL_SEED_CIDRS)
-            val regionKey = regionId.uppercase()
+            val regionKey = selectedIds.first().uppercase()
             var regionPoolMap = settings.loadPoolCidrsByRegion()
             if (regionPoolMap.isEmpty() && settings.hasWorkerCredentials()) {
                 val fresh = ingestClient.fetchStatus(settings.getWorkerUrl(), settings.getBearerToken())
@@ -818,6 +823,29 @@ class ScanForegroundService : Service() {
                     }
                     bIdx++
                 }
+            } else if (isMultiRegion) {
+                val perRegionBuckets = ArrayList<List<String>>(selectedIds.size)
+                for (id in selectedIds) {
+                    val rk = id.uppercase()
+                    val combined = LinkedHashSet<String>()
+                    seedMap[rk]?.let { combined.addAll(it) }
+                    regionPoolMap[rk]?.let { combined.addAll(it) }
+                    if (combined.isNotEmpty()) {
+                        perRegionBuckets.add(combined.toList().shuffled())
+                    }
+                }
+                var bIdx = 0
+                var more = true
+                while (more) {
+                    more = false
+                    for (bucket in perRegionBuckets) {
+                        if (bIdx < bucket.size) {
+                            more = true
+                            personalCidrs.add(bucket[bIdx])
+                        }
+                    }
+                    bIdx++
+                }
             } else {
                 seedMap[regionKey]?.let { personalCidrs.addAll(it) }
                 regionPoolMap[regionKey]?.let { personalCidrs.addAll(it) }
@@ -839,13 +867,18 @@ class ScanForegroundService : Service() {
         // Slot 1: Curated active public feeds
         onStatus(getString(R.string.status_fetching_feeds))
         val feedCandidates = feedClient.getCandidatesForRegion(preset.countryCodes, allowCfOfficial = allowCf)
-        val regionalFeeds = if (preset.isGlobalMix) {
-            PublicFeedClient.interleaveByCountry(feedCandidates.shuffled())
+        val regionalFeeds = if (preset.isGlobalMix || isMultiRegion) {
+            val filtered = if (preset.isGlobalMix) {
+                feedCandidates
+            } else {
+                feedCandidates.filter { it.cc in preset.countryCodes }
+            }
+            PublicFeedClient.interleaveByCountry(filtered.shuffled())
         } else {
             feedCandidates.filter { it.cc in preset.countryCodes }.shuffled()
         }
-        val anyFeeds = if (preset.isGlobalMix) emptyList() else feedCandidates.filter { it.cc == "ANY" }.shuffled()
-        val effectiveFeeds = if (preset.isGlobalMix || regionalFeeds.size >= 40) {
+        val anyFeeds = if (preset.isGlobalMix || isMultiRegion) emptyList() else feedCandidates.filter { it.cc == "ANY" }.shuffled()
+        val effectiveFeeds = if (preset.isGlobalMix || isMultiRegion || regionalFeeds.size >= 40) {
             regionalFeeds
         } else {
             regionalFeeds + anyFeeds.take(40 - regionalFeeds.size)
@@ -868,9 +901,9 @@ class ScanForegroundService : Service() {
 
         // Slot 2: Active /24 neighbor expansion from regional feed hits + curated seed /24s
         val neighborCidrs = LinkedHashSet<String>()
-        val neighborFeedLimit = if (preset.isGlobalMix) 180 else Int.MAX_VALUE
+        val neighborFeedLimit = if (preset.isGlobalMix || isMultiRegion) 180 else Int.MAX_VALUE
         for (fc in effectiveFeeds) {
-            if (preset.isGlobalMix && fc.cc == "ANY") continue
+            if ((preset.isGlobalMix || isMultiRegion) && fc.cc == "ANY") continue
             val parts = fc.ip.split('.')
             if (parts.size == 4) {
                 neighborCidrs.add("${parts[0]}.${parts[1]}.${parts[2]}.0/24")
@@ -893,7 +926,11 @@ class ScanForegroundService : Service() {
         }
 
         // Slot 3: Boutique high-density IDC/VPS ASNs
-        val idcAsns = preset.idcAsns.shuffled().take(5)
+        val idcAsns = if (isMultiRegion) {
+            preset.idcAsns.take(minOf(selectedIds.size * 2, 8))
+        } else {
+            preset.idcAsns.shuffled().take(5)
+        }
         val idcPct = if (BuildConfig.IS_PERSONAL_EDITION) 15 else 20
         val idcTarget = (maxIps * idcPct) / 100
         if (idcAsns.isNotEmpty() && idcTarget > 0) {
@@ -914,7 +951,11 @@ class ScanForegroundService : Service() {
         }
 
         // Slot 4: Residential ISP ASNs exploration (~10%)
-        val resAsns = preset.residentialAsns.shuffled().take(if (preset.isGlobalMix) 3 else 2)
+        val resAsns = when {
+            preset.isGlobalMix -> preset.residentialAsns.shuffled().take(3)
+            isMultiRegion -> preset.residentialAsns.take(minOf(selectedIds.size, 4))
+            else -> preset.residentialAsns.shuffled().take(2)
+        }
         val resTarget = (maxIps * 10) / 100
         if (resAsns.isNotEmpty() && resTarget > 0) {
             val resCidrs = asnClient.getPrefixesForAsns(resAsns) { done, total, asn ->

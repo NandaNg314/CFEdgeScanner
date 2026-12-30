@@ -28,10 +28,13 @@ object PresetCatalog {
     const val REGION_KR = "KR"
     const val REGION_TW = "TW"
     const val REGION_PH = "PH"
+    const val REGION_VN = "VN"
     const val REGION_TR = "TR"
     const val REGION_EU = "EU"
     const val REGION_GLOBAL = "GLOBAL"
     const val REGION_CUSTOM = "CUSTOM"
+
+    val EXCLUSIVE_REGIONS: Set<String> = setOf(REGION_GLOBAL, REGION_CUSTOM)
 
     val DEFAULT_NORMAL_PORTS: List<Int> = listOf(443, 8443, 2053, 2083)
     val OPTIONAL_NORMAL_PORTS: List<Int> = listOf(8443, 2053, 2083)
@@ -94,6 +97,14 @@ object PresetCatalog {
             seedCidrs = listOf("64.81.73.0/24")
         ),
         RegionPreset(
+            id = REGION_VN,
+            code = "VN",
+            idcAsns = listOf(152992, 150895, 45896, 131429),
+            residentialAsns = listOf(18403, 45899, 7552, 24086),
+            countryCodes = setOf("VN"),
+            seedCidrs = listOf("160.187.1.0/24", "103.197.185.0/24", "160.30.50.0/24")
+        ),
+        RegionPreset(
             id = REGION_TR,
             code = "TR",
             idcAsns = listOf(8685, 42926, 43260, 51559, 197328, 201094),
@@ -131,4 +142,65 @@ object PresetCatalog {
 
     fun findById(id: String): RegionPreset =
         presets.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: presets.first()
+
+    /**
+     * Parses a persisted single or comma/plus-delimited multi-region selection into canonical order.
+     * GLOBAL and CUSTOM are mutually exclusive with standard regions.
+     */
+    fun parseSelectedRegionIds(raw: String?): List<String> {
+        val tokens = raw.orEmpty()
+            .split(',', '+', ' ')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (REGION_CUSTOM in tokens) return listOf(REGION_CUSTOM)
+        if (REGION_GLOBAL in tokens) return listOf(REGION_GLOBAL)
+        val ordered = presets
+            .map { it.id }
+            .filter { it !in EXCLUSIVE_REGIONS && it in tokens }
+        return if (ordered.isNotEmpty()) ordered else listOf(REGION_SG)
+    }
+
+    fun serializeRegionIds(ids: Collection<String>): String =
+        parseSelectedRegionIds(ids.joinToString(",")).joinToString(",")
+
+    fun formatRegionLabel(raw: String?): String =
+        parseSelectedRegionIds(raw).joinToString("+")
+
+    private fun <T> interleaveLists(buckets: List<List<T>>): List<T> {
+        val out = LinkedHashSet<T>()
+        var idx = 0
+        var progressed = true
+        while (progressed) {
+            progressed = false
+            for (b in buckets) {
+                if (idx < b.size) {
+                    progressed = true
+                    out.add(b[idx])
+                }
+            }
+            idx++
+        }
+        return out.toList()
+    }
+
+    /**
+     * Builds either a single RegionPreset or a round-robin interleaved composite preset
+     * when multiple standard regions are selected simultaneously.
+     */
+    fun resolveCompositePreset(raw: String?): RegionPreset {
+        val ids = parseSelectedRegionIds(raw)
+        if (ids.size == 1) return findById(ids.first())
+        val selected = ids.map { findById(it) }
+        return RegionPreset(
+            id = ids.joinToString(","),
+            code = ids.joinToString("+"),
+            idcAsns = interleaveLists(selected.map { it.idcAsns }),
+            residentialAsns = interleaveLists(selected.map { it.residentialAsns }),
+            countryCodes = selected.flatMapTo(LinkedHashSet()) { it.countryCodes },
+            seedCidrs = interleaveLists(selected.map { it.seedCidrs }),
+            isCustom = false,
+            isGlobalMix = false
+        )
+    }
 }

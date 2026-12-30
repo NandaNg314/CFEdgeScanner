@@ -341,8 +341,10 @@ object ProbeParser {
      */
     fun effectiveMaxTlsMsForRegion(configuredMaxTlsMs: Int, regionId: String): Int {
         val norm = normalizeMaxTlsMs(configuredMaxTlsMs)
-        val upper = regionId.trim().uppercase()
-        return if (norm == DEFAULT_MAX_TLS_MS && (upper == "TR" || upper == "EU" || upper == "GLOBAL")) {
+        val tokens = regionId.split(',', '+', ' ')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotEmpty() }
+        return if (norm == DEFAULT_MAX_TLS_MS && tokens.any { it == "TR" || it == "EU" || it == "GLOBAL" }) {
             DEFAULT_FAR_REGION_MAX_TLS_MS
         } else {
             norm

@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingCustomInputField: com.google.android.material.textfield.TextInputEditText? = null
     private var pendingExportLines: List<String> = emptyList()
     private var suppressUiCallbacks = false
+    private var currentSelectedRegions: List<String> = listOf(PresetCatalog.REGION_SG)
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -117,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         suppressUiCallbacks = true
+        headerBinding.switchStrictRegionMain.isChecked = settings.isStrictRegionMatch()
         headerBinding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
         headerBinding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
         headerBinding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
@@ -160,11 +162,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupRegionAndProfileControls() {
-        suppressUiCallbacks = true
-        val savedRegion = settings.getSelectedRegionId()
-        headerBinding.chipGroupRegion.check(regionIdToChipId(savedRegion))
-        updateCustomSummaryVisibility(savedRegion == PresetCatalog.REGION_CUSTOM)
+        currentSelectedRegions = settings.getSelectedRegionIds()
+        applyRegionChipSelection(currentSelectedRegions)
+        updateCustomSummaryVisibility(currentSelectedRegions == listOf(PresetCatalog.REGION_CUSTOM))
+        updateStrictRegionMainVisibility(currentSelectedRegions)
 
+        suppressUiCallbacks = true
+        headerBinding.switchStrictRegionMain.isChecked = settings.isStrictRegionMatch()
         val savedProfile = settings.getScanProfile()
         headerBinding.toggleProfile.check(
             if (savedProfile == ScanProfile.NORMAL) R.id.btnProfileNormal else R.id.btnProfileGentle
@@ -174,18 +178,42 @@ class MainActivity : AppCompatActivity() {
 
         headerBinding.chipGroupRegion.setOnCheckedStateChangeListener { _, checkedIds ->
             if (suppressUiCallbacks) return@setOnCheckedStateChangeListener
-            val chipId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
-            val regionId = chipIdToRegionId(chipId)
-            settings.setSelectedRegionId(regionId)
+            val rawSelected = checkedIds.map { chipIdToRegionId(it) }
+            val added = rawSelected.filter { it !in currentSelectedRegions }
+            val normalized = when {
+                PresetCatalog.REGION_GLOBAL in added -> listOf(PresetCatalog.REGION_GLOBAL)
+                PresetCatalog.REGION_CUSTOM in added -> listOf(PresetCatalog.REGION_CUSTOM)
+                rawSelected.isEmpty() -> currentSelectedRegions.ifEmpty { listOf(PresetCatalog.REGION_SG) }
+                else -> {
+                    val nonExclusive = rawSelected.filter { it !in PresetCatalog.EXCLUSIVE_REGIONS }
+                    if (nonExclusive.isNotEmpty()) {
+                        PresetCatalog.parseSelectedRegionIds(nonExclusive.joinToString(","))
+                    } else {
+                        PresetCatalog.parseSelectedRegionIds(rawSelected.joinToString(","))
+                    }
+                }
+            }
+            if (rawSelected.toSet() != normalized.toSet()) {
+                applyRegionChipSelection(normalized)
+            }
+            currentSelectedRegions = normalized
+            settings.setSelectedRegionIds(normalized)
             val effMaxTls = currentEffectiveMaxTlsMs()
             if (::adapter.isInitialized) {
                 adapter.maxTlsMs = effMaxTls
             }
             updateFilterSummary(ScanForegroundService.hitsFlow.value)
-            val isCustom = (regionId == PresetCatalog.REGION_CUSTOM)
+            val isCustom = (normalized == listOf(PresetCatalog.REGION_CUSTOM))
             updateCustomSummaryVisibility(isCustom)
+            updateStrictRegionMainVisibility(normalized)
             if (isCustom && settings.getCustomRawTargets().isBlank()) {
                 showCustomTargetsDialog()
+            }
+        }
+
+        headerBinding.switchStrictRegionMain.setOnCheckedChangeListener { _, isChecked ->
+            if (!suppressUiCallbacks) {
+                settings.setStrictRegionMatch(isChecked)
             }
         }
 
@@ -203,6 +231,21 @@ class MainActivity : AppCompatActivity() {
             settings.setScanProfile(profile)
             updateProfileDescription(profile)
         }
+    }
+
+    private fun applyRegionChipSelection(regions: List<String>) {
+        val prev = suppressUiCallbacks
+        suppressUiCallbacks = true
+        headerBinding.chipGroupRegion.clearCheck()
+        for (id in regions) {
+            headerBinding.chipGroupRegion.check(regionIdToChipId(id))
+        }
+        suppressUiCallbacks = prev
+    }
+
+    private fun updateStrictRegionMainVisibility(regions: List<String>) {
+        val hide = regions.size == 1 && regions.first() in PresetCatalog.EXCLUSIVE_REGIONS
+        headerBinding.switchStrictRegionMain.visibility = if (hide) View.GONE else View.VISIBLE
     }
 
     private fun setupActionControls() {
@@ -230,6 +273,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupSyncControls() {
         suppressUiCallbacks = true
+        headerBinding.switchStrictRegionMain.isChecked = settings.isStrictRegionMatch()
         headerBinding.switchOnlyClean.isChecked = settings.isOnlyCleanUpload()
         headerBinding.switchOnlyClean.text = getString(R.string.switch_only_clean, settings.getMaxUploadRisk())
         headerBinding.switchOnlyResidential.isChecked = settings.isOnlyResidentialUpload()
@@ -344,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until headerBinding.chipGroupRegion.childCount) {
             headerBinding.chipGroupRegion.getChildAt(i).isEnabled = !active
         }
+        headerBinding.switchStrictRegionMain.isEnabled = !active
         headerBinding.btnProfileGentle.isEnabled = !active
         headerBinding.btnProfileNormal.isEnabled = !active
 
@@ -602,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                 val lineCount = content.lineSequence().count { it.isNotBlank() }
                 pendingCustomInputField?.setText(content)
                 settings.setCustomRawTargets(content)
-                updateCustomSummaryVisibility(settings.getSelectedRegionId() == PresetCatalog.REGION_CUSTOM)
+                updateCustomSummaryVisibility(settings.getSelectedRegionIds() == listOf(PresetCatalog.REGION_CUSTOM))
                 showSnack(getString(R.string.toast_imported_file, lineCount))
             }
         }
@@ -692,6 +737,7 @@ class MainActivity : AppCompatActivity() {
         PresetCatalog.REGION_KR -> R.id.chipKr
         PresetCatalog.REGION_TW -> R.id.chipTw
         PresetCatalog.REGION_PH -> R.id.chipPh
+        PresetCatalog.REGION_VN -> R.id.chipVn
         PresetCatalog.REGION_TR -> R.id.chipTr
         PresetCatalog.REGION_EU -> R.id.chipEu
         PresetCatalog.REGION_GLOBAL -> R.id.chipGlobal
@@ -707,6 +753,7 @@ class MainActivity : AppCompatActivity() {
         R.id.chipKr -> PresetCatalog.REGION_KR
         R.id.chipTw -> PresetCatalog.REGION_TW
         R.id.chipPh -> PresetCatalog.REGION_PH
+        R.id.chipVn -> PresetCatalog.REGION_VN
         R.id.chipTr -> PresetCatalog.REGION_TR
         R.id.chipEu -> PresetCatalog.REGION_EU
         R.id.chipGlobal -> PresetCatalog.REGION_GLOBAL

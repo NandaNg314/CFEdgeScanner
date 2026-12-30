@@ -17,11 +17,11 @@ Native Kotlin App · Cloudflare Worker Ingest Queue
 
 </div>
 
-## Download (v1.3.4)
+## Download (v1.3.5)
 
 | Artifact | Description |
 |---|---|
-| `CFEdgeScanner-oss-v1.3.4.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
+| `CFEdgeScanner-oss-v1.3.5.apk` | Native Android app (~2.2 MB, Android 8.0+, generic open-source defaults) |
 | `SHA256SUMS.txt` | SHA-256 checksum for the release APK |
 
 Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFEdgeScanner/releases/latest).
@@ -32,7 +32,7 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 +-----------------------------------------------------------------------+
 |  Android Client (CFEdgeScanner — oss / personal flavors)              |
 |                                                                       |
-|  1. Preset Regions (SG/HK/JP/US/KR/TW/PH/TR/EU/Global) or Custom      |
+|  1. Preset Regions (SG/HK/JP/US/KR/TW/PH/VN/TR/EU/Global) or Custom   |
 |  2. RIPEstat (primary) + HackerTarget (fallback, 7d SQLite cache)     |
 |  3. IpFilter (excludes non-public, 15 CF CIDRs, 25 public DNS IPs)    |
 |  4. Cross-/24 Shuffled Sampler + 30d SQLite Cooldown + Checkpoints    |
@@ -59,7 +59,11 @@ Grab the latest release from [GitHub Releases](https://github.com/NandaNg314/CFE
 
 ## Key Features
 
-- **What's New in v1.3.4**:
+- **What's New in v1.3.5**:
+  - **Added `VN` (Vietnam) Preset & Worker Bucket**: Curated verified Vietnam local IDC/commercial ASNs (`AS152992`, `AS150895`, `AS45896`, `AS131429`), residential exploration ASNs (`AS18403`, `AS45899`, `AS7552`, `AS24086`), and active `/24` seeds; Worker `/pool-context` adds the `VN` bucket.
+  - **Multi-Region Selection**: Combine any subset of the 10 standard regions (e.g., `SG+JP+VN`) with round-robin balancing across seeds, feeds, neighbors, and ASNs; `Global` and `Custom` remain mutually exclusive.
+  - **Quick Toggle to Disable Region-Exit Filtering**: Added a synced home-screen toggle right under region chips (linked with Settings) so users can turn off strict region filtering when they want to keep clean cross-country hits and allow deep-diving them.
+- **v1.3.4 Highlights**:
   - **Virtualized Home List (`ConcatAdapter`)**: Replaces `NestedScrollView` + `wrap_content` `RecyclerView` with a single truly-virtualized `RecyclerView`, eliminating `onMeasure` ANR stalls when hundreds of hits are loaded.
   - **500 ms Hit-Stream Coalescing & In-Memory Caches**: Eliminates per-hit full-table SQLite reads during high-concurrency scans, caches pool context in memory, and skips redundant UI re-sorting.
   - **Manual Appearance Toggle (System / Light / Dark)**: Pairs native `values-night` dark styling with an in-app toggle and disables OEM force-dark re-inversion (`forceDarkAllowed=false`).

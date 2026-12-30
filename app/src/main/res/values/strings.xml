@@ -8,7 +8,7 @@
     <string name="cd_refresh">Refresh status</string>
 
     <!-- Region Presets -->
-    <string name="section_region">Target Region</string>
+    <string name="section_region">Target Regions (Multi-select)</string>
     <string name="region_sg">SG</string>
     <string name="region_hk">HK</string>
     <string name="region_jp">JP</string>
@@ -16,6 +16,7 @@
     <string name="region_kr">KR</string>
     <string name="region_tw">TW</string>
     <string name="region_ph">PH</string>
+    <string name="region_vn">VN</string>
     <string name="region_tr">TR</string>
     <string name="region_eu">EU</string>
     <string name="region_global">Global</string>
@@ -164,7 +165,8 @@
     <string name="hint_max_upload_risk">0–100 (default 30 = green clean tier; lower is stricter, e.g. 20).</string>
     <string name="switch_ws_probe">Verify RFC 6455 WebSocket upgrade (default on)</string>
     <string name="switch_cf_shield">Verify CF Turnstile shield (blocks mitigated exits)</string>
-    <string name="switch_strict_region">Strictly match target region exit country (filters cross-country nodes)</string>
+    <string name="switch_strict_region">Filter non-selected region exits (off = keep other regions)</string>
+    <string name="switch_strict_region_short">Selected regions only (off = keep other regions)</string>
     <string name="switch_include_cf_official">Include CF official ranges (local/export only, skipped on upload)</string>
 
     <string name="settings_section_ports">Normal Profile Ports</string>

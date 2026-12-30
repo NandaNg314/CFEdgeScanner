@@ -8,7 +8,7 @@
     <string name="cd_refresh">刷新队列状态</string>
 
     <!-- Region Presets -->
-    <string name="section_region">目标地区</string>
+    <string name="section_region">目标地区（可多选）</string>
     <string name="region_sg">新加坡 SG</string>
     <string name="region_hk">香港 HK</string>
     <string name="region_jp">日本 JP</string>
@@ -16,6 +16,7 @@
     <string name="region_kr">韩国 KR</string>
     <string name="region_tw">台湾 TW</string>
     <string name="region_ph">菲律宾 PH</string>
+    <string name="region_vn">越南 VN</string>
     <string name="region_tr">土耳其 TR</string>
     <string name="region_eu">欧洲 EU</string>
     <string name="region_global">全球多区</string>
@@ -164,7 +165,8 @@
     <string name="hint_max_upload_risk">0–100（默认 30，仅上传绿标纯净节点；越小越严，如 20）。</string>
     <string name="switch_ws_probe">启用 RFC 6455 WebSocket 握手校验（默认开启）</string>
     <string name="switch_cf_shield">启用 CF Turnstile 盾校验（拦截被盾脏出口）</string>
-    <string name="switch_strict_region">严格匹配目标地区真实出口（自动过滤跨国广播/邻国机房）</string>
+    <string name="switch_strict_region">过滤非所选地区出口（关闭后保留扫出的其他地区节点）</string>
+    <string name="switch_strict_region_short">仅保留所选地区出口（关闭可顺带收其他区）</string>
     <string name="switch_include_cf_official">包含 CF 官方优选段（仅本地自用/导出，不上传队列）</string>
 
     <string name="settings_section_ports">正常档多端口选择</string>

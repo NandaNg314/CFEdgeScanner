@@ -570,6 +570,37 @@ class ProbeParserTest {
         assertEquals(900, ProbeParser.effectiveMaxTlsMsForRegion(900, "TR"))
     }
 
+    @Test
+    fun supportsVietnamPresetMultiRegionSelectionAndFarTls() {
+        val vn = PresetCatalog.findById(PresetCatalog.REGION_VN)
+        assertEquals(setOf("VN"), vn.countryCodes)
+        assertTrue(vn.idcAsns.containsAll(listOf(152992, 150895, 45896)))
+        assertTrue(vn.residentialAsns.containsAll(listOf(18403, 45899, 7552)))
+        assertEquals(3, vn.seedCidrs.size)
+
+        // Multi-select canonical ordering, label formatting, and exclusive GLOBAL/CUSTOM behavior
+        assertEquals(listOf("SG", "JP", "VN"), PresetCatalog.parseSelectedRegionIds("VN,SG,JP"))
+        assertEquals("SG,JP,VN", PresetCatalog.serializeRegionIds(listOf("VN", "SG", "JP")))
+        assertEquals("SG+JP+VN", PresetCatalog.formatRegionLabel("VN,SG,JP"))
+        assertEquals(listOf("GLOBAL"), PresetCatalog.parseSelectedRegionIds("SG,GLOBAL,VN"))
+        assertEquals(listOf("CUSTOM"), PresetCatalog.parseSelectedRegionIds("SG,CUSTOM"))
+        assertEquals(listOf("SG"), PresetCatalog.parseSelectedRegionIds(""))
+
+        val composite = PresetCatalog.resolveCompositePreset("VN,SG,JP")
+        assertEquals(setOf("SG", "JP", "VN"), composite.countryCodes)
+        assertFalse(composite.isGlobalMix)
+        // First 3 IDC ASNs come round-robin from SG, JP, VN (no single region dominates)
+        assertEquals(PresetCatalog.findById("SG").idcAsns.first(), composite.idcAsns[0])
+        assertEquals(PresetCatalog.findById("JP").idcAsns.first(), composite.idcAsns[1])
+        assertEquals(PresetCatalog.findById("VN").idcAsns.first(), composite.idcAsns[2])
+        assertEquals(composite.idcAsns.size, composite.idcAsns.toSet().size)
+
+        // Effective TLS timeout relaxes when any selected region is far intercontinental
+        assertEquals(1800, ProbeParser.effectiveMaxTlsMsForRegion(1200, "SG,TR"))
+        assertEquals(1200, ProbeParser.effectiveMaxTlsMsForRegion(1200, "SG,VN"))
+        assertEquals(1000, ProbeParser.effectiveMaxTlsMsForRegion(1000, "SG,TR"))
+    }
+
     private fun makeHit(
         ip: String,
         port: Int,

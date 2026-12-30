@@ -180,6 +180,13 @@ class SecureSettingsStore private constructor(context: Context) {
         prefs.edit().putString(KEY_REGION_ID, regionId).apply()
     }
 
+    fun getSelectedRegionIds(): List<String> =
+        PresetCatalog.parseSelectedRegionIds(getSelectedRegionId())
+
+    fun setSelectedRegionIds(ids: Collection<String>) {
+        setSelectedRegionId(PresetCatalog.serializeRegionIds(ids))
+    }
+
     fun getScanProfile(): ScanProfile =
         ScanProfile.fromName(prefs.getString(KEY_SCAN_PROFILE, ScanProfile.GENTLE.name))
 

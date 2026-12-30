@@ -828,7 +828,7 @@ const EU_ISO_SET = new Set([
   "LU", "PT", "GR", "HU", "BG", "SK", "SI", "HR", "IS",
 ]);
 
-const REGION_BUCKET_KEYS = ["SG", "HK", "JP", "US", "KR", "TW", "PH", "TR", "EU"];
+const REGION_BUCKET_KEYS = ["SG", "HK", "JP", "US", "KR", "TW", "PH", "VN", "TR", "EU"];
 const MAX_REGION_CIDRS = 120;
 
 const CN_NAME_TO_ISO = [
@@ -839,6 +839,7 @@ const CN_NAME_TO_ISO = [
   ["韩国", "KR"],
   ["台湾", "TW"],
   ["菲律宾", "PH"],
+  ["越南", "VN"],
   ["土耳其", "TR"],
   ["德国", "DE"],
   ["荷兰", "NL"],
@@ -879,6 +880,9 @@ const IATA_COLO_TO_REGION = {
   MNL: "PH",
   CEB: "PH",
   CRK: "PH",
+  SGN: "VN",
+  HAN: "VN",
+  DAD: "VN",
   IST: "TR",
   ADB: "TR",
   ESB: "TR",
@@ -918,7 +922,7 @@ function mapIsoToRegion(iso) {
   if (
     upper === "SG" || upper === "HK" || upper === "JP" ||
     upper === "US" || upper === "KR" || upper === "TW" ||
-    upper === "PH" || upper === "TR"
+    upper === "PH" || upper === "VN" || upper === "TR"
   ) {
     return upper;
   }
